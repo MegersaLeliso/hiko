@@ -1,0 +1,72 @@
+# ---------------------------------------------------------------------------
+# Allowlist: ignore everything at the top level, then re-include only source,
+# templates, tests, docs and the placeholder profile.
+# ---------------------------------------------------------------------------
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/run.sh
+!/*.py
+!/ats/
+!/templates/
+!/tests/
+!/data/
+/data/*
+!/data/profile.example.json
+
+# ---------------------------------------------------------------------------
+# Denylist (applies everywhere, even inside allowed folders)
+# ---------------------------------------------------------------------------
+# secrets, credentials, sessions
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+credentials*.json
+secrets.*
+token*.json
+storage_state*.json
+cookies*.json
+browser_session/
+*user-data*/
+*_profile/
+
+# personal data & documents
+data/profile.json
+resumes/
+*.pdf
+*.doc
+*.docx
+transcript*
+cover_letter*
+
+# runtime state, logs, media
+*.db
+*.db-*
+*.sqlite*
+logs/
+*.log
+*.out
+screenshots/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.mp4
+*.webm
+*.mov
+demo/
+
+# environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+node_modules/
+.pytest_cache/
+.DS_Store
+.claude/

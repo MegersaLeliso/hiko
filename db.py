@@ -1,0 +1,173 @@
+"""SQLite storage for jobs. Single table, status-driven pipeline."""
+import sqlite3
+from contextlib import contextmanager
+import re
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from config import DB_PATH
+
+# Status lifecycle:
+#   NEW -> (prefilter) -> FILTERED_OUT | NEW
+#   NEW -> (resolve)   -> RESOLVED | NEEDS_YOU | DUPLICATE
+#   RESOLVED -> (filter) -> ELIGIBLE | FILTERED_OUT | NEEDS_YOU
+#   ELIGIBLE -> (apply) -> DRY_RUN_READY | APPLIED | NEEDS_YOU
+#   NEEDS_YOU -> (dashboard button) -> MANUALLY_APPLIED
+STATUSES = (
+    "NEW", "RESOLVED", "ELIGIBLE", "FILTERED_OUT", "DUPLICATE",
+    "DRY_RUN_READY", "APPLIED", "NEEDS_YOU", "MANUALLY_APPLIED", "DISMISSED",
+)
+LOCAL_TZ = ZoneInfo("America/New_York")
+
+
+def to_local(ts: str | None, fmt: str = "%b %d, %I:%M %p") -> str:
+    """UTC ISO timestamp from the DB -> 'Nov 27, 09:14 PM' in New York time."""
+    if not ts:
+        return ""
+    try:
+        dt = datetime.fromisoformat(ts)
+    except ValueError:
+        return ts
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(LOCAL_TZ).strftime(fmt) + (" EST" if dt.astimezone(LOCAL_TZ).dst().seconds == 0 else " EDT")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_url      TEXT NOT NULL UNIQUE,   -- jobright.ai link from intern-list (dedupe key)
+    category        TEXT,
+    company         TEXT,
+    title           TEXT,
+    location        TEXT,
+    work_model      TEXT,
+    posted_date     TEXT,
+    salary          TEXT,
+    graduate_time   TEXT,                   -- intern-list hint only, not used to reject
+    qualifications  TEXT,
+    apply_url       TEXT,                   -- resolved employer / ATS URL
+    ats             TEXT,
+    status          TEXT NOT NULL DEFAULT 'NEW',
+    filter_reason   TEXT,
+    blocker_reason  TEXT,
+    jd_text         TEXT,
+    run_log         TEXT,                   -- what the applier did / would do
+    applied_at      TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_apply_url ON jobs(apply_url);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def connect():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# What happened after an application was submitted (email_tracker.py reads Gmail; you can also set it by hand)
+OUTCOMES = ("waiting", "assessment", "interview", "rejected")
+OUTCOME_COLUMNS = {"outcome": "TEXT DEFAULT 'waiting'", "outcome_note": "TEXT", "outcome_updated_at": "TEXT"}
+EMAIL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS email_outcomes (      -- one row per Gmail thread already classified (never re-read)
+    msg_key      TEXT PRIMARY KEY,
+    job_ids      TEXT,
+    outcome      TEXT,                            -- waiting | assessment | interview | rejected | ignored
+    subject      TEXT,
+    mail_date    TEXT,
+    processed_at TEXT NOT NULL
+);
+"""
+
+
+def init_db():
+    with connect() as c:
+        c.executescript(SCHEMA)
+        c.executescript(EMAIL_SCHEMA)
+        have = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
+        for col, decl in OUTCOME_COLUMNS.items():
+            if col not in have:
+                c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
+        c.execute("UPDATE jobs SET outcome='waiting' WHERE outcome IS NULL OR outcome NOT IN "
+                  f"({','.join('?' * len(OUTCOMES))})", OUTCOMES)
+
+
+def update_job(job_id: int, **fields):
+    if "status" in fields and fields["status"] not in STATUSES:
+        raise ValueError(f"bad status {fields['status']}")
+    if "outcome" in fields and fields["outcome"] not in OUTCOMES:
+        raise ValueError(f"bad outcome {fields['outcome']}")
+    fields["updated_at"] = now()
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    with connect() as c:
+        c.execute(f"UPDATE jobs SET {cols} WHERE id = ?", (*fields.values(), job_id))
+
+
+def jobs_with_status(status: str, limit: int | None = None):
+    sql = "SELECT * FROM jobs WHERE status = ? ORDER BY posted_date DESC, id DESC"
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    with connect() as c:
+        return [dict(r) for r in c.execute(sql, (status,))]
+
+
+def live_applied_today() -> int:
+    """Live submissions since local (New York) midnight."""
+    today = datetime.now(LOCAL_TZ).date()
+    with connect() as c:
+        rows = c.execute("SELECT applied_at FROM jobs WHERE status='APPLIED' AND applied_at IS NOT NULL").fetchall()
+    n = 0
+    for (ts,) in rows:
+        try:
+            dt = datetime.fromisoformat(ts)
+            dt = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+            n += dt.astimezone(LOCAL_TZ).date() == today
+        except ValueError:
+            continue
+    return n
+
+
+_SEASON_RX = re.compile(r"\b(summer|fall|spring|winter)\b|\b20\d\d\b|\b(start|onsite|on-site|remote|hybrid)\b|"
+                        r"\bjob details\b.*$|[-–—,:/|()]", re.I)
+
+
+def role_key(company: str, title: str) -> str:
+    """Company + normalized role title: 'Bandwidth Inc. – Software Engineer Intern - Summer 2027' ->
+    'bandwidth|software engineer intern'. Used to stop applying to the same role twice."""
+    co = re.sub(r"\b(inc|llc|ltd|corp|corporation|co|company)\b\.?", "", (company or "").lower())
+    co = re.sub(r"[^a-z0-9]+", " ", co).strip()
+    t = _SEASON_RX.sub(" ", (title or "").lower())
+    t = re.sub(r"\binternship\b", "intern", t)
+    t = re.sub(r"[^a-z0-9]+", " ", t).strip()
+    return f"{co}|{t}"
+
+
+SUBMITTED_RX = re.compile(r"do NOT resubmit|No confirmation after Submit|security code", re.I)
+
+
+def already_applied_twin(job: dict) -> dict | None:
+    """Another row for the same company + role that was submitted (or is mid-submission)."""
+    key = role_key(job["company"], job["title"])
+    with connect() as c:
+        rows = c.execute("SELECT id, company, title, status, blocker_reason FROM jobs WHERE id != ? AND company = ? "
+                         "AND status IN ('APPLIED','MANUALLY_APPLIED','NEEDS_YOU')", (job["id"], job["company"])).fetchall()
+    for r in rows:
+        r = dict(r)
+        if role_key(r["company"], r["title"]) != key:
+            continue
+        if r["status"] != "NEEDS_YOU" or SUBMITTED_RX.search(r["blocker_reason"] or ""):
+            return r
+    return None

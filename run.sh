@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Usage: ./run.sh [run|live] | dashboard | login | scout | dry-run | test     (no argument = live run)
+set -euo pipefail
+cd "$(dirname "$0")"
+PY=.venv/bin/python
+case "${1:-run}" in
+  dashboard) $PY dashboard.py ;;
+  login)     $PY browser.py --login ;;
+  scout)     $PY scraper.py ;;
+  dry-run)   $PY pipeline.py --dry-run ;;
+  run|live)  $PY pipeline.py --live ;;
+  test)      $PY tests/test_filter.py ;;
+  *) echo "unknown command"; exit 1 ;;
+esac

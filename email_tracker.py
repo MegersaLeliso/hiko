@@ -1,0 +1,382 @@
+"""Application Status Tracker: reads your Gmail (same logged-in browser profile as ats/email_verify.py, no OAuth)
+and sets each submitted job's outcome: waiting / assessment / interview / rejected.
+
+    python email_tracker.py            # routine run: mail from the last 3 days
+    python email_tracker.py --days 14  # backfill
+    python email_tracker.py --dry      # classify and print, change nothing
+
+Only emails that match a company you applied to (or come from an ATS domain) are opened. Each Gmail thread is
+classified once (table email_outcomes), so a status you set by hand on the dashboard sticks until a NEW email
+about that job arrives. Emails that were unread are marked unread again after reading. Generic "thanks for
+applying" receipts never change a status. Nothing from the mail is logged except subject/date/snippet, which go
+into outcome_note so you can see why a status changed.
+"""
+import argparse
+import asyncio
+import json
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
+
+from playwright.async_api import async_playwright
+
+import db
+from browser import open_context
+from ats.core import Blocked
+from ats.email_verify import GMAIL_URL, SESSION_EXPIRED
+
+ATS_DOMAINS = ("myworkday.com", "greenhouse.io", "greenhouse-mail.io", "lever.co", "ashbyhq.com", "icims.com",
+               "oraclecloud.com", "hackerrank.com", "codesignal.com", "hirevue.com", "eightfold.ai", "ukg.net",
+               "ultipro.com", "workablemail.com", "smartrecruiters.com", "codility.com", "shl.com")
+RANK = {"waiting": 0, "rejected": 1, "assessment": 2, "interview": 3}
+STOP_WORDS = {"inc", "llc", "ltd", "corp", "corporation", "co", "company", "group", "the", "and", "of", "technologies",
+              "technology", "holdings", "international", "usa", "us", "na", "north", "america", "services", "systems"}
+
+# --- classification (subject + body text). Order matters: rejection language wins over everything ---------------
+REJECT_RX = re.compile(
+    r"unfortunately|regret to (inform|let you know)|not (been )?selected|were not selected|"
+    r"decided (to )?(move|go|proceed) forward with (other|another|a different)|"
+    r"(pursue|pursuing|proceed with) other (candidates|applicants)|other candidates (whose|who)|"
+    r"(will|would) not be (moving|proceeding) forward|won'?t be (moving|proceeding) forward|not (to )?(move|moving) forward with your|"
+    r"decided not to (move|proceed|advance)|no longer (under|being) consider|position has (been|now been) filled|"
+    r"(role|position|requisition) (has been|is now|was) (closed|cancell?ed)|not able to offer you|unable to offer you|"
+    r"not (a|the right) (match|fit) at this time", re.I)
+ASSESS_RX = re.compile(
+    r"hackerrank|codesignal|codility|hirevue|\bshl\b|coderbyte|karat|testgorilla|"
+    r"online assessment|\bOA\b|coding (challenge|assessment|test|exercise)|technical (assessment|challenge)|"
+    r"take[- ]home|(complete|take|finish) (an?|the|your|this) [\w\s-]{0,30}?(assessment|challenge|test)|"
+    r"assessment (invitation|invite|link)|invit\w+ (you )?to (complete|take)", re.I)
+INTERVIEW_RX = re.compile(
+    r"\binterview(s|ing)?\b.{0,60}\b(schedul|invit|availab|time slot|book)|(schedul|invit|book)\w*.{0,40}\binterview|"
+    r"phone screen|recruiter (call|screen|chat)|technical interview|goodtime|calendly|"
+    r"(move|moving|advance) (you )?(forward )?to the next (step|round|stage)|next round|"
+    r"(would|'d) (like|love) to (speak|chat|talk|meet|connect) with you|share (your|some) availability|"
+    r"select a time|pick a time", re.I)
+RECEIPT_RX = re.compile(
+    r"thank(s| you) for (applying|your application|submitting|your interest)|(we('ve| have)? )?received your application|"
+    r"application (has been |was )?(submitted|received)|application confirmation|we('ll| will) (review|be in touch)|"
+    r"successfully (applied|submitted)", re.I)
+# a receipt that merely *mentions* future steps ("you may be asked to take an assessment") is still a receipt
+STRONG_ASSESS_RX = re.compile(r"hackerrank\.com|codesignal\.com|codility\.com|hirevue\.com|"
+                              r"(please|invited to) (complete|take)|complete (it|the assessment) (by|within)", re.I)
+# sentences about what MIGHT happen ("If you are not selected…", "candidates who move forward will take a HackerRank
+# test", "you will receive an email from HackerRank") describe the process, not your status: dropped before matching
+HYPOTHETICAL_RX = re.compile(r"\bif (you|we|your|there|selected|not)\b|\bshould (you|we|your)\b|in the event|\bunless\b|"
+                             r"\bcandidates who\b|\bapplicants who\b|\bmay (be|include|receive|ask)|\bmight\b|"
+                             r"\byou will (receive|get) an? (e-?mail|invit)|\bif\b.{0,80}\bhear\b|\btypically\b|\bour process\b", re.I)
+
+
+def _factual(text: str) -> str:
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return "\n".join(p for p in parts if not HYPOTHETICAL_RX.search(p))
+STRONG_INTERVIEW_RX = re.compile(r"goodtime|calendly|schedule (your|an|a) (interview|call|time)|select a time|"
+                                 r"share (your|some) availability|invite you to (an? )?interview", re.I)
+NOT_STATUS_RX = re.compile(r"verification code|one[- ]time pass|confirm your (identity|email)|reset your password|"
+                           r"activate your account|job alert|jobs? (you might|recommended|for you)|newsletter|webinar", re.I)
+
+
+def classify(subject: str, body: str) -> str | None:
+    """'rejected' / 'assessment' / 'interview', or None (receipt / unrelated: keep the current status)."""
+    body = _factual(body[:6000])
+    text = f"{subject}\n{body}"
+    if NOT_STATUS_RX.search(subject):
+        return None
+    if REJECT_RX.search(text):
+        return "rejected"
+    receipt = bool(RECEIPT_RX.search(subject) or RECEIPT_RX.search(body[:400]))
+    if ASSESS_RX.search(text) and (not receipt or STRONG_ASSESS_RX.search(text)):
+        return "assessment"
+    if INTERVIEW_RX.search(text) and (not receipt or STRONG_INTERVIEW_RX.search(text)):
+        return "interview"
+    return None
+
+
+# --- matching mail -> applied jobs ----------------------------------------------------------------------------
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
+
+
+def company_terms(company: str) -> list[str]:
+    """'Genuine Parts Company' -> ['genuine parts']; 'KLA' -> ['kla']. Used as whole-word matches."""
+    n = _norm(re.sub(r"\(.*?\)", "", company or ""))
+    words = [w for w in n.split() if w not in STOP_WORDS]
+    terms = []
+    if words:
+        terms.append(" ".join(words))       # 'Copart Technology' -> 'copart' (stop words removed)
+    return [t for t in dict.fromkeys(terms) if len(t) >= 3]
+
+
+def applied_jobs() -> list[dict]:
+    with db.connect() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT id, company, title, applied_at, updated_at, outcome, outcome_note, outcome_updated_at FROM jobs "
+            "WHERE status IN ('APPLIED','MANUALLY_APPLIED')")]
+
+
+def _title_words(title: str) -> set[str]:
+    junk = {"intern", "internship", "summer", "fall", "spring", "winter", "2026", "2027", "2028", "and", "the", "of", "for",
+            "in", "to", "a", "co", "op", "student", "program", "us", "usa", "remote", "hybrid", "onsite"}
+    return {w for w in _norm(title).split() if w not in junk and len(w) > 1}
+
+
+def match_jobs(sender: str, subject: str, body: str, jobs: list[dict]) -> tuple[list[dict], bool]:
+    """Jobs this email is about, and whether the role itself was identified (vs. company only)."""
+    hay = " " + _norm(f"{sender} {subject} {body[:4000]}") + " "
+    by_co: dict[str, list[dict]] = {}
+    best_len = 0
+    for j in jobs:
+        for t in company_terms(j["company"]):
+            if f" {t} " in hay:
+                by_co.setdefault(j["company"], []).append(j)
+                best_len = max(best_len, len(t))
+                break
+    if not by_co:
+        return [], False
+    # several companies mentioned (e.g. a job-board digest): keep the one whose name is longest / in the sender
+    if len(by_co) > 1:
+        snd = " " + _norm(sender) + " "
+        in_sender = [c for c in by_co if any(f" {t} " in snd for t in company_terms(c))]
+        keep = in_sender or [max(by_co, key=lambda c: max(len(t) for t in company_terms(c)))]
+        by_co = {c: by_co[c] for c in keep[:1]}
+    cands = next(iter(by_co.values()))
+    if len(cands) == 1:
+        return cands, True
+    words = set(_norm(f"{subject} {body[:4000]}").split())
+    scored = sorted(((len(_title_words(j["title"]) & words) / max(1, len(_title_words(j["title"]))), j) for j in cands),
+                    key=lambda x: -x[0])
+    if scored[0][0] >= 0.6 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        return [scored[0][1]], True
+    return cands, False
+
+
+def _parse_mail_date(s: str) -> datetime | None:
+    s = (s or "").replace(" ", " ").replace("\xa0", " ").strip()
+    for fmt in ("%a, %b %d, %Y, %I:%M %p", "%a, %b %d, %Y at %I:%M %p", "%b %d, %Y, %I:%M %p"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=db.LOCAL_TZ)
+        except ValueError:
+            continue
+    return None
+
+
+def _applied_dt(j: dict) -> datetime | None:
+    ts = j.get("applied_at") or j.get("updated_at")
+    try:
+        dt = datetime.fromisoformat(ts)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+# --- Gmail (headless, same profile) ---------------------------------------------------------------------------
+ROWS_JS = """() => [...document.querySelectorAll('div[role=main] tr.zA')].filter(r => r.offsetParent).map(r => {
+  const q = s => r.querySelector(s);
+  const snd = q('span.yP[email], span.zF[email], span[email]');
+  const tid = q('[data-legacy-thread-id]') || q('[data-thread-id]');
+  return {key: tid ? (tid.getAttribute('data-legacy-thread-id') || tid.getAttribute('data-thread-id')) : '',
+          sender: snd ? (snd.getAttribute('name') || '') + ' ' + (snd.getAttribute('email') || '') : '',
+          subject: (q('span.bog') || {}).innerText || '',
+          snippet: ((q('span.y2') || {}).innerText || '').replace(/^\\s*[-–]\\s*/, ''),
+          date: (q('td.xW span[title]') || {title: ''}).title,
+          unread: r.classList.contains('zE')};
+})"""
+
+
+async def _search(tab, query: str) -> list[dict]:
+    await tab.goto(GMAIL_URL + "#search/" + quote(query, safe=""), wait_until="domcontentloaded")
+    await tab.wait_for_timeout(2500)
+    if "mail.google.com" not in tab.url or await tab.locator("input[type=email]:visible, input[type=password]:visible").count():
+        raise Blocked(SESSION_EXPIRED)
+    rows: list[dict] = []
+    for _ in range(20):                       # results render a moment after the hash changes
+        rows = await tab.evaluate(ROWS_JS)
+        empty = await tab.locator("div[role=main] td.TC:visible").count()   # "No messages matched your search"
+        if rows or empty:
+            break
+        await tab.wait_for_timeout(750)
+    for r in rows:
+        # thread id + date of its newest message: a reply in the same thread (receipt -> rejection) is re-read
+        r["tid"] = r["key"]
+        r["key"] = f"{r['key'] or r['sender'] + '|' + r['subject']}|{r['date']}"
+    return rows
+
+
+async def _read(tab, query: str, row: dict) -> str:
+    """Open the thread, return the newest message's text, restore 'unread' if it was unread."""
+    want = re.sub(r"\s+", " ", row["subject"]).strip()[:30].lower()
+
+    async def opened() -> bool:
+        """The thread view shows THIS email (not the previous one still on screen)."""
+        try:
+            await tab.wait_for_function(
+                """w => [...document.querySelectorAll('h2.hP')].some(h => h.offsetParent &&
+                       h.innerText.replace(/\\s+/g, ' ').trim().toLowerCase().startsWith(w))
+                       && document.querySelector('div.a3s') !== null""", arg=want, timeout=12_000)
+            await tab.wait_for_timeout(600)
+            return True
+        except Exception:
+            return False
+
+    ok = False
+    if row["tid"]:
+        await tab.goto(GMAIL_URL + "#search/" + quote(query, safe="") + "/" + row["tid"], wait_until="domcontentloaded")
+        ok = await opened()
+    if not ok:   # fallback: click the row in the result list
+        await _search(tab, query)
+        rr = tab.locator("div[role=main] tr.zA:visible", has_text=row["subject"][:40] or row["snippet"][:40])
+        if not await rr.count():
+            return row["snippet"]
+        await rr.first.click()
+        if not await opened():
+            return row["snippet"]
+    # the newest message of the thread whose header is visible
+    text = await tab.evaluate("""() => { const b = [...document.querySelectorAll('div.a3s')].filter(e => e.offsetParent);
+                                         return b.length ? b[b.length - 1].innerText : ''; }""")
+    text = text or row["snippet"]
+    if row.get("unread"):
+        btn = tab.locator("div[role=button][aria-label='Mark as unread']:visible, div[data-tooltip='Mark as unread']:visible")
+        try:
+            if await btn.count():
+                await btn.first.click()
+            else:
+                await tab.keyboard.press("Shift+U")
+            await tab.wait_for_timeout(800)
+        except Exception:
+            pass
+    return text
+
+
+def build_queries(jobs: list[dict], days: int) -> list[str]:
+    terms = sorted({t for j in jobs for t in company_terms(j["company"])[:1]})
+    base = f"newer_than:{days}d -from:me -in:sent"  # (-in:chats makes Gmail return nothing)
+    qs = [f"{base} {{{' '.join('from:' + d for d in ATS_DOMAINS)}}}"]
+    for i in range(0, len(terms), 10):
+        chunk = " ".join(f'"{t}"' for t in terms[i:i + 10])
+        qs.append(f"{base} {{{chunk}}} {{application applying applied candidate interview assessment position role internship intern}}")
+    return qs
+
+
+def _note(outcome: str, subject: str, date: str, snippet: str, role_known: bool, n_roles: int, company: str) -> str:
+    snip = re.sub(r"\s+", " ", snippet).strip()[:220]
+    s = f"{subject.strip()[:140]} · {date} — {snip}"
+    if not role_known and n_roles > 1:
+        s += f" (email didn't name the role — one of your {n_roles} {company} applications)"
+    return s
+
+
+def apply_outcome(job: dict, outcome: str, note: str, role_known: bool, mail_dt: datetime | None, dry: bool, log) -> bool:
+    cur = job.get("outcome") or "waiting"
+    if not role_known and RANK[outcome] <= RANK[cur]:
+        return False      # company-level email: only ever upgrade, never touch a role that already moved
+    if role_known and cur == "interview" and outcome != "interview" and outcome != "rejected":
+        return False
+    if cur == outcome:
+        return False
+    if job.get("outcome_updated_at") and mail_dt:
+        try:
+            prev = datetime.fromisoformat(job["outcome_updated_at"])
+            prev = prev if prev.tzinfo else prev.replace(tzinfo=timezone.utc)
+            if (job.get("outcome_note") or "").startswith("set by you") and prev > mail_dt:
+                return False   # your manual setting is newer than this email
+        except ValueError:
+            pass
+    log(f"[mail] #{job['id']} {job['company']} – {job['title'][:50]}: {cur} -> {outcome.upper()}")
+    if not dry:
+        with db.connect() as c:
+            c.execute("UPDATE jobs SET outcome=?, outcome_note=?, outcome_updated_at=? WHERE id=?",
+                      (outcome, note, db.now(), job["id"]))
+    job["outcome"] = outcome
+    return True
+
+
+async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
+    db.init_db()
+    jobs = applied_jobs()
+    stats = {"emails": 0, "changed": 0, "receipts": 0, "unmatched": 0}
+    if not jobs:
+        log("[mail] no submitted applications to track")
+        return stats
+    with db.connect() as c:
+        done = {r[0] for r in c.execute("SELECT msg_key FROM email_outcomes")}
+    tab = await ctx.new_page()
+    try:
+        seen: dict[str, tuple[str, dict]] = {}
+        for q in build_queries(jobs, days):
+            for r in await _search(tab, q):
+                if r["key"] not in done and r["key"] not in seen:
+                    seen[r["key"]] = (q, r)
+        log(f"[mail] {len(seen)} new email thread(s) from the last {days} days to check against {len(jobs)} applications")
+        # oldest first, so the newest email about a job wins
+        items = sorted(seen.values(), key=lambda qr: _parse_mail_date(qr[1]["date"]) or datetime.max.replace(tzinfo=db.LOCAL_TZ))
+        for q, r in items:
+            head = f"{r['sender']} {r['subject']} {r['snippet']}"
+            pre, _ = match_jobs(r["sender"], r["subject"], r["snippet"], jobs)
+            ats_mail = any(d.split(".")[0] in r["sender"].lower() for d in ATS_DOMAINS)
+            if not pre and not ats_mail:
+                stats["unmatched"] += 1
+                _remember(r, [], "ignored", dry)
+                continue
+            body = await _read(tab, q, r)
+            stats["emails"] += 1
+            hits, role_known = match_jobs(r["sender"], r["subject"], body, jobs)
+            mail_dt = _parse_mail_date(r["date"])
+            hits = [j for j in hits if not mail_dt or not _applied_dt(j) or mail_dt >= _applied_dt(j) - timedelta(hours=12)]
+            outcome = classify(r["subject"], body) if hits else None
+            if not hits:
+                stats["unmatched"] += 1
+            elif outcome is None:
+                stats["receipts"] += 1
+                log(f"[mail] keep waiting: “{r['subject'][:70]}” ({hits[0]['company']}) — receipt / no status change")
+            else:
+                note = _note(outcome, r["subject"], r["date"], r["snippet"] or body[:220], role_known, len(hits), hits[0]["company"])
+                for j in hits:
+                    stats["changed"] += apply_outcome(j, outcome, note, role_known, mail_dt, dry, log)
+            _remember(r, hits, outcome or "ignored", dry)
+    finally:
+        await tab.close()
+    log(f"[mail] done: {stats['emails']} opened, {stats['changed']} status change(s), {stats['receipts']} receipts kept "
+        f"as waiting, {stats['unmatched']} unrelated")
+    return stats
+
+
+def _remember(r: dict, hits: list[dict], outcome: str, dry: bool):
+    if dry:
+        return
+    with db.connect() as c:
+        c.execute("INSERT OR REPLACE INTO email_outcomes VALUES (?,?,?,?,?,?)",
+                  (r["key"], json.dumps([j["id"] for j in hits]), outcome, r["subject"][:200], r["date"], db.now()))
+
+
+async def sync_standalone(days: int, dry: bool = False, log=print, pw=None):
+    """Open the shared profile headless (only when no other run holds it), sync, close."""
+    async def go(p):
+        ctx = await open_context(p, headless=True)
+        try:
+            return await sync(ctx, days=days, dry=dry, log=log)
+        finally:
+            await ctx.close()
+    if pw is not None:
+        return await go(pw)
+    async with async_playwright() as p:
+        return await go(p)
+
+
+def first_run_days(default: int = 3) -> int:
+    """14 days the very first time (backfill), then the routine window."""
+    with db.connect() as c:
+        n = c.execute("SELECT COUNT(*) FROM email_outcomes").fetchone()[0]
+    return 14 if n == 0 else default
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--days", type=int, help="look back this many days (default: 14 on the first run, then 3)")
+    ap.add_argument("--dry", action="store_true", help="print what would change, write nothing")
+    a = ap.parse_args()
+    db.init_db()
+    try:
+        asyncio.run(sync_standalone(a.days or first_run_days(), dry=a.dry))
+    except Blocked as e:
+        print(f"[mail] stopped: {e}")
+        sys.exit(2)

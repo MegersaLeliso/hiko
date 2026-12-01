@@ -1,0 +1,193 @@
+"""Site-account sign-in / registration for portals without Google sign-in (iCIMS, Eightfold, Oracle, …).
+
+Uses the one shared portal password from the macOS Keychain (secrets_store.py). Never logs the password.
+Email-verification screens -> the code / link is read from Gmail by ats/email_verify.py (wizard loop).
+"""
+import re
+
+from ats.core import Blocked
+from secrets_store import portal_password
+
+VERIFY_RX = re.compile(r"verify your (email|account)|verification (email|link|code)|check your (email|inbox)|"
+                       r"we('ve| have) sent (you )?(an? )?(email|code|link)|activate your account|enter the code", re.I)
+BAD_LOGIN_RX = re.compile(r"(invalid|incorrect|wrong|unrecognized) (email|user ?name|password|credentials|login)|"
+                          r"(email|account|user) (not found|does not exist)|no account", re.I)
+LOCKED_RX = re.compile(r"account (is |has been )?locked|too many (failed )?attempts", re.I)
+
+
+def need_password(email: str) -> str:
+    pw = portal_password(email)
+    if not pw:
+        raise Blocked("This portal needs an account, but no portal password is stored in the Keychain yet — "
+                      "see README 'One-time setup' (security add-generic-password …)")
+    return pw
+
+
+def _names() -> tuple[str, str]:
+    try:
+        import json
+        from config import PROFILE_PATH
+        per = json.loads(PROFILE_PATH.read_text())["personal"]
+        return per["first_name"], per["last_name"]
+    except Exception:
+        return "", ""
+
+
+async def _fill_email(target, email, register: bool = False):
+    """Fill EVERY email box, incl. 'Retype / Confirm Email' (SuccessFactors says “Invalid email” otherwise).
+    Boxes are typed top-to-bottom with real keystrokes + Tab: portals validate 'Retype Email' on blur against the
+    main box, so the main box must already hold the address. Values are trimmed and re-checked."""
+    TEXTISH = ":not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=button]):not([type=submit])"
+    sels = ["input[type=email]:visible", f"input[name*=email i]{TEXTISH}:visible", f"input[id*=email i]{TEXTISH}:visible",
+            f"input[aria-label*=email i]{TEXTISH}:visible"]
+    # on a registration form the e-mail box is often a plain 'username' box (SuccessFactors: fbclc_userName)
+    user_sels = ["input[autocomplete=username]:visible", f"input[name*=user i]{TEXTISH}:visible",
+                 f"input[id*=login i]{TEXTISH}:visible"]
+    boxes: dict[str, tuple[float, object]] = {}
+    for sel in sels + (user_sels if register else []):
+        loc = target.locator(sel)
+        for i in range(await loc.count()):
+            box = loc.nth(i)
+            key = await box.evaluate("e => e.id || e.name || e.outerHTML.slice(0, 120)")
+            if key not in boxes:
+                bb = await box.bounding_box()
+                boxes[key] = ((bb or {}).get("y", 0), box)
+    if not boxes and not register:
+        for sel in user_sels:
+            loc = target.locator(sel)
+            if await loc.count():
+                boxes["user"] = (0, loc.first)
+                break
+    for _, box in sorted(boxes.values(), key=lambda yb: yb[0]):
+        if (await box.input_value()).strip().lower() != email.lower():
+            await box.fill("")
+            await box.press_sequentially(email, delay=15)
+        await box.press("Tab")
+    return bool(boxes)
+
+
+TERMS_LINK_RX = re.compile(r"(read and )?accept .{0,30}(privacy|terms)|privacy acknowledg|data privacy (consent|statement)", re.I)
+ACK_BTN_RX = re.compile(r"^\s*(emphasized\s+)?(acknowledge|accept|i accept|agree|i agree)\s*$", re.I)
+
+
+async def _accept_terms_link(target, log: list):
+    """Required 'Terms of Use: Read and accept the data privacy acknowledgment statement' (SuccessFactors): a link that
+    opens the statement in a dialog -> click Acknowledge / Accept (never Decline). Same consent the bot already gives
+    by ticking required terms/privacy checkboxes."""
+    link = target.locator("a#dataPrivacyId:visible")          # SuccessFactors' fixed id, whatever the wording
+    if not await link.count():
+        link = target.locator("a:visible", has_text=TERMS_LINK_RX)
+    if not await link.count():
+        return
+    await link.first.click()
+    await target.wait_for_timeout(2500)
+    btn = target.get_by_role("button", name=ACK_BTN_RX)
+    for i in range(await btn.count()):
+        if await btn.nth(i).is_visible():
+            await btn.nth(i).click()
+            await target.wait_for_timeout(1500)
+            log.append("auth  accepted the required data-privacy statement")
+            return
+
+
+async def _fill_country(target):
+    """Required 'Country/Region of Residence' on registration forms -> United States."""
+    for sel in await target.locator("select:visible").all():
+        meta = " ".join([await sel.get_attribute(a) or "" for a in ("name", "id", "aria-label")])
+        lab = await sel.evaluate("e => (e.labels && e.labels[0] ? e.labels[0].innerText : '')")
+        if not re.search(r"country", f"{meta} {lab}", re.I):
+            continue
+        opts = await sel.evaluate("e => [...e.options].map(o => o.text.trim())")
+        pick = next((o for o in opts if re.fullmatch(r"United States( of America)?( \(US\))?|USA|US", o, re.I)), None)
+        if pick and not re.search(r"united states|^usa?$", (await sel.evaluate("e => e.options[e.selectedIndex]?.text || ''")), re.I):
+            await sel.select_option(label=pick)
+
+
+async def _fill_names(target):
+    """Registration forms often require first / last name next to email + password."""
+    first, last = _names()
+    for rx, val in ((r"first ?name|given ?name|fname", first), (r"last ?name|sur ?name|family ?name|lname", last)):
+        if not val:
+            continue
+        for box in await target.locator("input[type=text]:visible, input:not([type]):visible").all():
+            attrs = " ".join([await box.get_attribute(a) or "" for a in ("name", "id", "aria-label", "placeholder")])
+            lab = await box.evaluate("e => (e.labels && e.labels[0] ? e.labels[0].innerText : '')")
+            if re.search(rx, f"{attrs} {lab}", re.I) and not (await box.input_value()).strip():
+                await box.fill(val)
+                break
+
+
+async def password_auth(target, email: str, state: dict, log: list) -> bool:
+    """Handle a visible password form. Returns True if it acted (caller re-evaluates the page)."""
+    pws = target.locator("input[type=password]:visible")
+    n = await pws.count()
+    if not n:
+        return False
+    body = (await target.inner_text("body"))[:5000]
+    if LOCKED_RX.search(body):
+        raise Blocked("Portal account is locked (too many attempts) — sign in manually")
+    if VERIFY_RX.search(body) and n == 0:
+        raise Blocked(f"Portal sent a verification email to {email} — click the link, then re-run this job")
+    tries = state.setdefault("auth_tries", 0)
+    if tries >= 3:
+        raise Blocked("Could not sign in / create a portal account after 3 tries — apply manually"
+                      + (f" (page says: “{m.group(0)}”)" if (m := BAD_LOGIN_RX.search(body)) else ""))
+    state["auth_tries"] = tries + 1
+    pw = need_password(email)
+
+    if n == 1 and BAD_LOGIN_RX.search(body) and not state.get("tried_register"):
+        link = target.get_by_role("link", name=re.compile(r"create (an )?account|register|sign ?up|new user", re.I))
+        if not await link.count():
+            link = target.get_by_role("button", name=re.compile(r"create (an )?account|register|sign ?up|new user", re.I))
+        if await link.count():
+            state["tried_register"] = True
+            log.append("auth  sign-in failed; opening 'Create account'")
+            href = await link.first.get_attribute("href") or ""
+            await link.first.click()
+            # the register form renders a moment later (often in place): wait for its 2nd password box,
+            # otherwise the next pass sees the old sign-in form and just signs in again
+            async def register_form(secs: int) -> bool:
+                for _ in range(secs * 2):
+                    await target.wait_for_timeout(500)
+                    if await target.locator("input[type=password]:visible").count() >= 2:
+                        return True
+                return False
+            if not await register_form(8) and href and not href.lower().startswith(("javascript", "#")):
+                # SuccessFactors: after a failed sign-in the link's click handler does nothing -> open its URL
+                from urllib.parse import urljoin
+                await target.goto(urljoin(target.url, href), wait_until="domcontentloaded")
+                log.append("auth  'Create account' click did nothing; opened its link directly")
+                await register_form(8)
+            state["auth_tries"] = tries   # opening the form is not a sign-in attempt
+            return True
+        raise Blocked(f"Portal sign-in failed (“{BAD_LOGIN_RX.search(body).group(0)}”) — apply manually")
+
+    await _fill_email(target, email, register=n > 1)
+    if n > 1:
+        await _fill_names(target)
+        await _fill_country(target)
+    for i in range(n):
+        await pws.nth(i).fill(pw)
+    for cb in await target.locator("input[type=checkbox]:visible").all():
+        lab = (await cb.evaluate("e => (e.labels && e.labels[0] ? e.labels[0].innerText : e.closest('label,div')?.innerText) || ''"))
+        if re.search(r"agree|accept|terms|privacy|consent", lab, re.I) and not re.search(r"market|newsletter|sms|text", lab, re.I):
+            await cb.check(force=True)
+    if n > 1:
+        await _accept_terms_link(target, log)
+    btn = target.get_by_role("button", name=re.compile(
+        r"^\s*(sign ?in|log ?in|login|continue|next|submit|create (an )?account|register|sign ?up)\s*$", re.I))
+    if not await btn.count():
+        btn = target.locator("input[type=submit]:visible, button[type=submit]:visible")
+    if not await btn.count():
+        raise Blocked("Found a password form but no sign-in button — apply manually")
+    from urllib.parse import urlsplit
+    where = urlsplit(getattr(target, "url", "") or "").path[:40]
+    log.append(f"auth  {'registering' if n > 1 else 'signing in'} with {email} (password from Keychain; {n} password box(es), {where})")
+    from ats import email_verify
+    email_verify.mark_requested(getattr(target, "page", target).context)
+    await btn.first.click()
+    await target.wait_for_timeout(3500)
+    after = (await target.inner_text("body"))[:5000]
+    if VERIFY_RX.search(after):
+        log.append("auth  portal sent a verification email/code — reading it from Gmail")
+    return True   # the wizard loop fetches the code / link from Gmail on the next pass
