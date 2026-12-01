@@ -1,0 +1,309 @@
+"""Local dashboard:  python dashboard.py  ->  http://127.0.0.1:8000"""
+import json
+import re
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.templating import Jinja2Templates
+
+import db
+from applier import approve_site, approved_sites
+from ats.wizard import site_key
+from config import DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT, SCREENSHOT_DIR
+
+app = FastAPI()
+templates = Jinja2Templates(directory=str(ROOT / "templates"))
+templates.env.filters["local"] = db.to_local
+MODE_FILE = DATA_DIR / "dashboard_mode.json"
+# Needs Me rows that "Re-run Applier" must never touch: possible duplicate submissions, LinkedIn, ineligible
+NO_RERUN = re.compile(r"no confirmation|resubmit|linkedin|^not eligible", re.I)
+LOG_FILE = LOG_DIR / "pipeline.log"
+_proc: subprocess.Popen | None = None
+
+TABS = {
+    "needs": ("Needs Me", "status = 'NEEDS_YOU'", "posted_date DESC"),
+    "applied": ("Auto-Applied", "status IN ('APPLIED','DRY_RUN_READY','MANUALLY_APPLIED')", "updated_at DESC"),
+    "filtered": ("Filtered Out", "status = 'FILTERED_OUT'", "updated_at DESC"),
+}
+
+
+def get_mode() -> str:
+    try:
+        return "dry" if json.loads(MODE_FILE.read_text()).get("mode") == "dry" else "live"
+    except Exception:
+        return "live"   # default: real submissions (flip to Dry-Run to test a new site)
+
+
+def _start(cmd: list[str], capture_stdout: bool = False, banner: str = "=== re-run applier on Needs Me ===",
+           env: dict | None = None) -> bool:
+    """pipeline.py writes its own log; applier.py prints, so its stdout becomes the log shown on the dashboard."""
+    global _proc
+    if running():
+        return False
+    LOG_DIR.mkdir(exist_ok=True)
+    out = subprocess.DEVNULL
+    if capture_stdout:
+        LOG_FILE.write_text(banner + "\n")
+        out = LOG_FILE.open("a")
+    _proc = subprocess.Popen([sys.executable, "-u", *cmd], cwd=str(ROOT), stdout=out,
+                             stderr=open(LOG_DIR / "pipeline.stderr", "w"), env={**os.environ, **(env or {})})
+    return True
+
+
+def running() -> bool:
+    """True if ANY pipeline/applier is running (also ones started from the terminal): they share one Chrome profile."""
+    if _proc is not None and _proc.poll() is None:
+        return True
+    r = subprocess.run(["pgrep", "-f", r"(pipeline|applier|scraper|filter|email_tracker)\.py"], capture_output=True, text=True)
+    return bool(r.stdout.strip())
+
+
+def stats() -> dict:
+    with db.connect() as c:
+        rows = dict(c.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
+    return {
+        "total": sum(rows.values()),
+        "filtered": rows.get("FILTERED_OUT", 0),
+        "applied": rows.get("APPLIED", 0),
+        "dry": rows.get("DRY_RUN_READY", 0),
+        "manual": rows.get("MANUALLY_APPLIED", 0),
+        "needs": rows.get("NEEDS_YOU", 0),
+        "pending": rows.get("NEW", 0) + rows.get("RESOLVED", 0) + rows.get("ELIGIBLE", 0),
+    }
+
+
+# ---------------- auto-run: scout intern-list.com + apply every N hours while the dashboard is up
+AUTORUN_FILE = DATA_DIR / "autorun.json"
+AUTORUN_DEFAULT = {"enabled": False, "interval_hours": 3, "defer_ats": ["oracle"], "apply_limit": 40, "resolve_limit": 80,
+                   "last_start": None, "last_note": ""}
+
+
+def autorun_cfg() -> dict:
+    try:
+        return {**AUTORUN_DEFAULT, **json.loads(AUTORUN_FILE.read_text())}
+    except Exception:
+        return dict(AUTORUN_DEFAULT)
+
+
+def _save_autorun(cfg: dict):
+    AUTORUN_FILE.write_text(json.dumps(cfg, indent=2))
+
+
+def autorun_next(cfg: dict) -> datetime | None:
+    if not cfg["enabled"]:
+        return None
+    if not cfg["last_start"]:
+        return datetime.now()
+    return datetime.fromisoformat(cfg["last_start"]) + timedelta(hours=cfg["interval_hours"])
+
+
+def autorun_tick():
+    """Start one scheduled pipeline run if it is due. Never overlaps another bot process (shared Chrome profile)."""
+    cfg = autorun_cfg()
+    nxt = autorun_next(cfg)
+    if not nxt or datetime.now() < nxt or running():
+        return
+    cfg["last_start"] = datetime.now().isoformat(timespec="seconds")
+    mode = get_mode()
+    if mode == "live" and db.live_applied_today() >= DAILY_LIVE_CAP:
+        cfg["last_note"] = f"skipped: daily cap {DAILY_LIVE_CAP} reached"
+    else:
+        ok = _start([str(ROOT / "pipeline.py"), "--live" if mode == "live" else "--dry-run",
+                     "--limit", str(cfg["apply_limit"]), "--resolve-limit", str(cfg["resolve_limit"])],
+                    env={"BOT_DEFER_ATS": ",".join(cfg["defer_ats"])})
+        cfg["last_note"] = f"started ({mode}; skipping {', '.join(cfg['defer_ats']) or 'nothing'})" if ok else "skipped: bot busy"
+    _save_autorun(cfg)
+
+
+def _autorun_loop():
+    while True:
+        try:
+            autorun_tick()
+        except Exception as e:   # never let the scheduler thread die
+            print("autorun error:", e, flush=True)
+        time.sleep(60)
+
+
+@app.on_event("startup")
+def _start_autorun_thread():
+    threading.Thread(target=_autorun_loop, daemon=True, name="autorun").start()
+
+
+@app.post("/autorun", response_class=HTMLResponse)
+def toggle_autorun(request: Request):
+    cfg = autorun_cfg()
+    cfg["enabled"] = not cfg["enabled"]
+    if cfg["enabled"]:
+        cfg["last_start"] = None if not running() else datetime.now().isoformat(timespec="seconds")   # run now unless busy
+    _save_autorun(cfg)
+    return partial_header(request)
+
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request):
+    return templates.TemplateResponse(request, "index.html", {"tabs": TABS})
+
+
+@app.get("/partials/header", response_class=HTMLResponse)
+def partial_header(request: Request):
+    return templates.TemplateResponse(request, "_header.html", {
+        "mode": get_mode(), "today": db.live_applied_today(), "cap": DAILY_LIVE_CAP, "running": running(),
+        "auto": autorun_cfg(), "auto_next": autorun_next(autorun_cfg())})
+
+
+@app.post("/mode", response_class=HTMLResponse)
+def set_mode(request: Request, mode: str = Form(...)):
+    MODE_FILE.write_text(json.dumps({"mode": "live" if mode == "live" else "dry"}))
+    return partial_header(request)
+
+
+@app.get("/partials/stats", response_class=HTMLResponse)
+def partial_stats(request: Request):
+    tail = ""
+    if LOG_FILE.exists():
+        tail = "\n".join(LOG_FILE.read_text().splitlines()[-14:])
+    return templates.TemplateResponse(request, "_stats.html", {"s": stats(), "running": running(), "tail": tail})
+
+
+SUBMITTED = "status IN ('APPLIED','MANUALLY_APPLIED')"
+OUTCOME_ORDER = ("CASE WHEN status NOT IN ('APPLIED','MANUALLY_APPLIED') THEN 4 WHEN outcome='interview' THEN 0 "
+                 "WHEN outcome='assessment' THEN 1 WHEN outcome='rejected' THEN 3 ELSE 2 END, ")
+
+
+def outcome_counts() -> dict:
+    with db.connect() as c:
+        rows = dict(c.execute(f"SELECT COALESCE(outcome,'waiting'), COUNT(*) FROM jobs WHERE {SUBMITTED} GROUP BY 1").fetchall())
+    return {"all": sum(rows.values()), **{o: rows.get(o, 0) for o in db.OUTCOMES}}
+
+
+@app.get("/partials/tab/{name}", response_class=HTMLResponse)
+def partial_tab(request: Request, name: str, q: str = "", outcome: str = ""):
+    title, where, order = TABS[name]
+    sql = f"SELECT * FROM jobs WHERE {where}"
+    args: list = []
+    if q:
+        sql += " AND (company LIKE ? OR title LIKE ? OR filter_reason LIKE ? OR blocker_reason LIKE ? OR outcome_note LIKE ?)"
+        args = [f"%{q}%"] * 5
+    if name == "applied" and outcome in db.OUTCOMES:
+        sql += f" AND {SUBMITTED} AND COALESCE(outcome,'waiting') = ?"
+        args.append(outcome)
+    if name == "applied":
+        order = OUTCOME_ORDER + order     # interviews first, then assessments, waiting, rejected, dry-runs
+    sql += f" ORDER BY {order} LIMIT 500"
+    with db.connect() as c:
+        jobs = [dict(r) for r in c.execute(sql, args)]
+    approved = approved_sites()
+    for j in jobs:
+        j["site_key"] = site_key(j.get("ats") or "unknown", j.get("apply_url") or "")
+        j["site_approved"] = j["site_key"] in approved
+        shot = SCREENSHOT_DIR / f"job{j['id']}_dry.png"
+        j["shot"] = shot.name if shot.exists() else None
+    return templates.TemplateResponse(request, "_table.html", {
+        "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
+        "outcomes": db.OUTCOMES})
+
+
+@app.post("/jobs/{job_id}/outcome", response_class=HTMLResponse)
+def set_outcome(request: Request, job_id: int, outcome: str = Form(...)):
+    """Manual override from the row dropdown; sticks until a newer email about this job arrives."""
+    if outcome not in db.OUTCOMES:
+        return HTMLResponse("bad outcome", status_code=400)
+    with db.connect() as c:
+        c.execute("UPDATE jobs SET outcome=?, outcome_note=?, outcome_updated_at=? WHERE id=?",
+                  (outcome, f"set by you on {db.to_local(db.now())}", db.now(), job_id))
+        j = dict(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+    return templates.TemplateResponse(request, "_outcome.html", {"j": j, "outcomes": db.OUTCOMES})
+
+
+@app.post("/sync-email", response_class=HTMLResponse)
+def sync_email():
+    if not _start([str(ROOT / "email_tracker.py")], capture_stdout=True, banner="=== sync email status (Gmail) ==="):
+        return HTMLResponse('<span class="text-amber-600">A run is using the browser — status syncs automatically when it ends.</span>')
+    return HTMLResponse('<span class="text-emerald-600">Checking Gmail in the background… reopen this tab in a minute.</span>')
+
+
+@app.get("/screenshots/{name}")
+def screenshot(name: str):
+    path = (SCREENSHOT_DIR / name).resolve()
+    if path.parent != SCREENSHOT_DIR.resolve() or not path.exists():
+        return HTMLResponse("not found", status_code=404)
+    return FileResponse(path)
+
+
+@app.post("/approve", response_class=HTMLResponse)
+def approve(site: str = Form(...)):
+    """'Review once, then auto': allow --live to submit this site type from now on."""
+    approve_site(site)
+    return HTMLResponse(f'<span class="text-emerald-600 font-medium">“{site}” approved for live ✓</span>')
+
+
+@app.post("/jobs/{job_id}/mark-applied", response_class=HTMLResponse)
+def mark_applied(job_id: int):
+    db.update_job(job_id, status="MANUALLY_APPLIED", applied_at=db.now())
+    return HTMLResponse('<span class="text-emerald-600 font-medium">Marked applied ✓</span>')
+
+
+@app.post("/jobs/{job_id}/retry", response_class=HTMLResponse)
+def retry(job_id: int):
+    """After you fixed the blocker (verified an email, stored the Keychain password, ...): queue it for the applier again."""
+    db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
+    return HTMLResponse('<span class="text-sky-600 font-medium">Queued for next run ✓</span>')
+
+
+@app.post("/jobs/{job_id}/restore", response_class=HTMLResponse)
+def restore(job_id: int):
+    """Override a filter decision: send the job back through the applier."""
+    with db.connect() as c:
+        has_url = c.execute("SELECT apply_url FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
+    db.update_job(job_id, status="ELIGIBLE" if has_url else "NEW",
+                  filter_reason="(overridden by you) ")
+    return HTMLResponse('<span class="text-sky-600 font-medium">Re-queued ✓</span>')
+
+
+@app.post("/jobs/{job_id}/dismiss", response_class=HTMLResponse)
+def dismiss(job_id: int):
+    """Not worth applying / not eligible: hide it from Needs Me (kept in the DB)."""
+    db.update_job(job_id, status="DISMISSED")
+    return HTMLResponse('<span class="text-slate-500 font-medium">Dismissed</span>')
+
+
+@app.post("/needs/rerun", response_class=HTMLResponse)
+def rerun_needs():
+    """Re-queue Needs Me jobs (after you added an answer / password / address) and run only the applier."""
+    if running():
+        return HTMLResponse('<span class="text-amber-600">Another run is already using the browser — wait for it to finish.</span>')
+    with db.connect() as c:
+        rows = c.execute("SELECT id, blocker_reason FROM jobs WHERE status='NEEDS_YOU'").fetchall()
+    ids = [r[0] for r in rows if not NO_RERUN.search(r[1] or "")]
+    # rows stay in Needs Me (with their reasons) until the applier actually re-processes them
+    mode = get_mode()
+    _start([str(ROOT / "applier.py"), "--live" if mode == "live" else "--dry-run", "--ids", ",".join(map(str, ids))],
+           capture_stdout=True)
+    skipped = len(rows) - len(ids)
+    return HTMLResponse(f'<span class="text-emerald-600">Re-running {len(ids)} job(s) in {"LIVE" if mode == "live" else "dry-run"} mode'
+                        f'{f" ({skipped} kept: unconfirmed submits / LinkedIn / not eligible)" if skipped else ""} — runs headless, '
+                        'a window opens only for CAPTCHAs.</span>')
+
+
+@app.post("/run", response_class=HTMLResponse)
+def run_now():
+    mode = get_mode()
+    if not _start([str(ROOT / "pipeline.py"), "--live" if mode == "live" else "--dry-run"],
+                  env={"BOT_DEFER_ATS": ",".join(autorun_cfg()["defer_ats"])}):
+        return HTMLResponse('<span class="text-amber-600">Already running…</span>')
+    return HTMLResponse(f'<span class="text-emerald-600">Started ({"LIVE" if mode == "live" else "dry-run"}) — runs headless; '
+                        'a Chrome window opens at the end only if a job needs you (CAPTCHA / Workday).</span>')
+
+
+if __name__ == "__main__":
+    db.init_db()
+    print(f"Dashboard: http://{DASHBOARD_HOST}:{DASHBOARD_PORT}")
+    uvicorn.run(app, host=DASHBOARD_HOST, port=DASHBOARD_PORT, log_level="warning")

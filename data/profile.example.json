@@ -1,0 +1,236 @@
+{
+  "personal": {
+    "first_name": "Alex",
+    "last_name": "Example",
+    "full_name": "Alex Example",
+    "email": "your-email@example.com",
+    "phone": "+15555550100",
+    "phone_formatted": "(555) 555-0100",
+    "address": {
+      "city": "Springfield",
+      "state": "NY",
+      "state_full": "New York",
+      "country": "United States",
+      "willing_to_relocate": true,
+      "preferred_locations": [
+        "REPLACE_ME",
+        "REPLACE_ME"
+      ],
+      "zip": "00000",
+      "street": "123 Example St",
+      "permanent_state": "New York",
+      "permanent_state_abbr": "NY",
+      "county": "Example County"
+    },
+    "date_of_birth": "MM/DD/YYYY",
+    "salutation": "REPLACE_ME"
+  },
+  "links": {
+    "linkedin": "https://www.linkedin.com/in/your-handle/",
+    "github": "https://github.com/your-handle",
+    "portfolio": "https://your-handle.github.io/"
+  },
+  "education": {
+    "university": "Example College",
+    "degree": "Bachelor of Arts (B.A.)",
+    "major": "Computer Science",
+    "minor": "Mathematics",
+    "class_standing": "Freshman",
+    "start_month": "August",
+    "start_year": "2026",
+    "expected_graduation_month": "May",
+    "expected_graduation_year": "2030",
+    "gpa": null,
+    "gpa_note": "First-semester freshman; leave GPA blank unless required, otherwise enter 0.0 or N/A",
+    "sat_score": "REPLACE_ME",
+    "relevant_coursework": [
+      "REPLACE_ME",
+      "REPLACE_ME"
+    ]
+  },
+  "work_authorization": {
+    "is_us_citizen_or_pr": true,
+    "visa_status": "REPLACE_ME (e.g. US Citizen, Permanent Resident, student visa)",
+    "authorized_to_work_in_us": true,
+    "requires_sponsorship_now_or_future": false,
+    "cpt_eligible": false,
+    "sponsorship_explanation": "REPLACE_ME",
+    "citizenship_country": "REPLACE_ME",
+    "citizenship_export_control_answer": "REPLACE_ME",
+    "requires_export_license": false,
+    "export_license_note": "REPLACE_ME"
+  },
+  "eeo_demographics": {
+    "gender": "Decline to self-identify",
+    "hispanic_or_latino": "Decline to self-identify",
+    "race_ethnicity": "Decline to self-identify",
+    "veteran_status": "I am not a veteran",
+    "disability_status": "I do not wish to answer"
+  },
+  "skills_and_projects": {
+    "languages": [
+      "REPLACE_ME",
+      "REPLACE_ME"
+    ],
+    "frameworks_tools": [
+      "REPLACE_ME",
+      "REPLACE_ME"
+    ],
+    "spoken_languages": [
+      "REPLACE_ME",
+      "REPLACE_ME"
+    ],
+    "projects_summary": [
+      "REPLACE_ME",
+      "REPLACE_ME"
+    ],
+    "leadership_summary": [
+      "REPLACE_ME",
+      "REPLACE_ME"
+    ]
+  },
+  "filtering_rules": {
+    "target_source": "https://www.newgrad-jobs.com/",
+    "include_role_keywords": [
+      "Intern",
+      "Internship",
+      "Freshman",
+      "First Year",
+      "Underclassman",
+      "STEP",
+      "Explore",
+      "University",
+      "Software Engineer",
+      "SWE"
+    ],
+    "exclude_keywords": [
+      "US Citizen",
+      "U.S. Citizen",
+      "Citizenship required",
+      "Security Clearance",
+      "TS/SCI",
+      "Secret Clearance",
+      "Public Trust",
+      "without sponsorship",
+      "will not sponsor",
+      "no sponsorship",
+      "unable to sponsor",
+      "Junior standing",
+      "graduating in 2027",
+      "graduating in 2028",
+      "Class of 2027",
+      "Class of 2028",
+      "Master's",
+      "PhD"
+    ]
+  },
+  "standard_answers": {
+    "why_interested": "REPLACE_ME",
+    "how_did_you_hear": "Job Board",
+    "proud_project": "REPLACE_ME",
+    "relatives_at_company": "No",
+    "how_did_you_hear_also_ok": [
+      "REPLACE_ME",
+      "REPLACE_ME"
+    ],
+    "family_government_employee": "No",
+    "self_government_employee": "No",
+    "prior_internship_experience": "No",
+    "prior_relationship_with_company": "No",
+    "phone_device_type": "REPLACE_ME",
+    "sms_application_updates": "Yes",
+    "age_16_plus": "Yes",
+    "age_range": "REPLACE_ME",
+    "relatives_or_close_ties_at_company": "No",
+    "background_check_consent": "Yes",
+    "can_provide_proof_of_eligibility": "Yes",
+    "arbitration_privacy_acknowledgement": "Agree",
+    "export_control_us_person": "REPLACE_ME",
+    "defense_mission_support_objection": "No",
+    "desired_hourly_range": "REPLACE_ME",
+    "drivers_license": "REPLACE_ME",
+    "plan_to_pursue_cpa": "REPLACE_ME",
+    "highest_completed_degree": "REPLACE_ME",
+    "weekday_availability": "Monday–Friday"
+  },
+  "form_preferences": {
+    "available_onsite_or_hybrid": true,
+    "available_onsite_or_hybrid_note": "Willing to relocate anywhere in the US for a summer internship; answer Yes to in-office / hybrid / on-site availability questions.",
+    "consent_sms_updates_when_required": true,
+    "consent_sms_updates_note": "Tick 'OK to text me updates' style checkboxes only when the form marks them required."
+  },
+  "availability": {
+    "start_date": "June 1, 2027",
+    "start_date_iso": "2027-06-01",
+    "start_month": "May",
+    "start_year": "2027",
+    "start_month_year": "May 2027",
+    "start_season": "Summer 2027",
+    "note": "Use the format the field asks for: full date, 'May 2027', or 'Summer 2027'.",
+    "end_date": "August 15, 2027",
+    "end_date_iso": "2027-08-15",
+    "end_month": "August",
+    "end_year": "2027",
+    "end_month_year": "August 2027"
+  },
+  "compensation": {
+    "leave_blank_if_optional": true,
+    "text_answer": "REPLACE_ME",
+    "hourly_numeric": "REPLACE_ME",
+    "note": "Only fill expected/desired pay when the field is required."
+  },
+  "employment": {
+    "current_employer": "Student at Example College",
+    "current_title": "REPLACE_ME",
+    "company_name_if_required": "REPLACE_ME",
+    "fallback_work_experience": {
+      "_use": "REPLACE_ME",
+      "job_title": "REPLACE_ME",
+      "company": "REPLACE_ME",
+      "location": "City, Country",
+      "currently_work_here": true,
+      "from_month": "REPLACE_ME",
+      "from_month_name": "REPLACE_ME",
+      "from_year": "REPLACE_ME",
+      "description": "REPLACE_ME",
+      "approved_companies": []
+    }
+  },
+  "essay_templates": {
+    "why": "I'm excited about {role} role{at} because it would let me apply what I'm learning as a REPLACE_ME student at Example College to real engineering work. REPLACE_ME: one or two sentences about your projects{at_co}.",
+    "learn": "I hope to learn how professional teams design, review, test and ship production software. REPLACE_ME{at}.",
+    "fit": "REPLACE_ME: two or three sentences on why you're a good fit.",
+    "ai": "Yes. REPLACE_ME: how you use AI tools responsibly.",
+    "courses": "REPLACE_ME: your favorite course and why."
+  },
+  "approved_answers": [
+    {
+      "_rule": "example_transportation",
+      "_note": "answer once in Needs Me, then save it as a rule like this",
+      "match": "require (a )?mode of transportation",
+      "choice": [
+        "^\\s*no\\b"
+      ],
+      "text": "No"
+    },
+    {
+      "_rule": "example_company_scoped",
+      "_note": "only applies to one employer (regex on the company name)",
+      "company": "example corp",
+      "match": "area of focus",
+      "choice": [
+        "^\\s*information technology"
+      ],
+      "text": "Information Technology"
+    },
+    {
+      "_rule": "example_only_if_option",
+      "_note": "skipped unless one of the options matches",
+      "match": "how did you hear",
+      "choice": [
+        "career websites?"
+      ],
+      "only_if_option": true
+    }
+  ]
+}

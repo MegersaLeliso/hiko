@@ -1,0 +1,26 @@
+<div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+  <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
+    <div class="text-xs uppercase tracking-wide text-slate-500">Total Scraped</div>
+    <div class="text-3xl font-bold">{{ s.total }}</div>
+    <div class="text-xs text-slate-400">{{ s.pending }} still in pipeline</div>
+  </div>
+  <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
+    <div class="text-xs uppercase tracking-wide text-slate-500">Filtered Out</div>
+    <div class="text-3xl font-bold text-slate-600">{{ s.filtered }}</div>
+  </div>
+  <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
+    <div class="text-xs uppercase tracking-wide text-slate-500">Auto-Applied</div>
+    <div class="text-3xl font-bold text-emerald-600">{{ s.applied }}</div>
+    <div class="text-xs text-slate-400">{{ s.dry }} dry-run ready · {{ s.manual }} applied by you</div>
+  </div>
+  <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-amber-300">
+    <div class="text-xs uppercase tracking-wide text-amber-700">Needs Me</div>
+    <div class="text-3xl font-bold text-amber-600">{{ s.needs }}</div>
+  </div>
+</div>
+<details class="mt-4 rounded-lg bg-slate-900 text-slate-100 text-xs" {% if running %}open{% endif %}>
+  <summary class="cursor-pointer px-3 py-2 font-medium">
+    {% if running %}<span class="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse mr-1"></span>Pipeline running…{% else %}Last run log{% endif %}
+  </summary>
+  <pre class="px-3 pb-3 overflow-x-auto whitespace-pre-wrap">{{ tail or "No runs yet." }}</pre>
+</details>
