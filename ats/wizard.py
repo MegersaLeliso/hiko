@@ -86,7 +86,11 @@ async def _visible_button(target, rx):
 CUSTOM_BUTTONS = "ukg-button, sdf-button, [role=button]:not(button):not(a)"
 CUSTOM_CHECKBOXES = "ukg-checkbox, sdf-checkbox, [role=checkbox]:not(input)"
 CONSENT_TICK_RX = re.compile(r"privacy (policy|notice|statement)|terms (and|&) conditions|terms of (use|service)|"
-                             r"i have read and (agree|accept)|data protection|personal data", re.I)
+                             r"i(?: have|'ve) read and (agree|accept)|data protection|personal data", re.I)
+# custom checkbox state: `checked` may be a boolean property, an aria attribute, or a string attribute ("false" = unchecked)
+CUSTOM_CHECKED_JS = """e => (typeof e.checked === 'boolean' ? e.checked : false) || e.getAttribute('aria-checked') === 'true'
+    || (e.hasAttribute('checked') && !['false', '0'].includes(String(e.getAttribute('checked')).toLowerCase()))
+    || !!(e.shadowRoot && e.shadowRoot.querySelector('input:checked, [aria-checked=true]'))"""
 CONSENT_SKIP_RX = re.compile(r"marketing|newsletter|\bsms\b|text message|\bai\b|score my|future (jobs|opportunities)|"
                              r"talent (community|pool)|arbitration|cookie", re.I)
 
@@ -103,17 +107,79 @@ async def tick_custom_consents(target, log) -> bool:
             text = await el.evaluate("""e => { let t = (e.innerText || e.getAttribute('aria-label') || '').trim();
                 for (let a = e.parentElement, i = 0; (!t || t.length < 15) && a && i < 3; i++, a = a.parentElement) t = (a.innerText || '').trim();
                 return t.slice(0, 300); }""")
-            checked = await el.evaluate("""e => e.checked === true || e.getAttribute('aria-checked') === 'true' || e.hasAttribute('checked')
-                || !!(e.shadowRoot && e.shadowRoot.querySelector('input:checked, [aria-checked=true]'))""")
+            checked = await el.evaluate(CUSTOM_CHECKED_JS)
             if checked or not CONSENT_TICK_RX.search(text) or CONSENT_SKIP_RX.search(text):
                 continue
             await el.click()
             await target.wait_for_timeout(300)
+            if not await el.evaluate(CUSTOM_CHECKED_JS):
+                icon = el.locator("ukg-checkbox-icon, [class*=icon i], [role=checkbox]").first
+                if await icon.count():
+                    await icon.click()
+                    await target.wait_for_timeout(300)
+            if not await el.evaluate(CUSTOM_CHECKED_JS):
+                log.append(f"warn  [consent] could not tick “{text[:60]}”")
+                continue
             log.append(f"fill  [consent] {text[:70]} -> ticked")
             ticked = True
         except Exception:
             continue
     return ticked
+
+
+async def _unstick_consents(target, log) -> bool:
+    """A page that won't advance often has an unticked policy-acceptance box the form treats as required without saying
+    so in markup (ADP: "I've read and accept the Employer Privacy Policy"; UKG: visually hidden input behind a styled box).
+    Tick only privacy/terms acceptance boxes — never marketing, SMS, AI scoring, arbitration or talent-pool opt-ins."""
+    boxes = target.locator("input[type=checkbox]")
+    ticked = False
+    for i in range(min(await boxes.count(), 20)):
+        el = boxes.nth(i)
+        try:
+            if await el.is_checked():
+                continue
+            text = await el.evaluate("""e => { let t = (e.labels && e.labels[0] && e.labels[0].innerText) || '';
+                for (let a = e.parentElement, i = 0; t.trim().length < 15 && a && i < 3; i++, a = a.parentElement) t = a.innerText || '';
+                return t.trim().slice(0, 300); }""")
+            if not CONSENT_TICK_RX.search(text) or CONSENT_SKIP_RX.search(text):
+                continue
+            if await el.is_visible():
+                try:
+                    await el.check(timeout=3000)
+                except Exception:
+                    await el.click(force=True)
+            else:      # styled checkbox: the real input is hidden, its label / wrapper takes the click
+                await el.evaluate("e => ((e.labels && e.labels[0]) || e.closest('label') || e.parentElement).click()")
+            await target.wait_for_timeout(500)
+            if not await el.is_checked():
+                continue
+            log.append(f"fill  [consent] {text[:70]} -> ticked (page would not advance)")
+            ticked = True
+            # ticking can open the policy text in a pop-up that must be accepted (ADP: Disagree / Agree)
+            await target.wait_for_timeout(1200)
+            agree = target.get_by_role("button", name=re.compile(r"^\s*(i )?(agree|accept)\s*$", re.I))
+            for j in range(await agree.count()):
+                if await agree.nth(j).is_visible():
+                    await agree.nth(j).click()
+                    await target.wait_for_timeout(800)
+                    log.append("fill  [consent] policy pop-up -> “Agree”")
+                    break
+        except Exception:
+            continue
+    return ticked
+
+async def _accept_policy_popup(target, log) -> bool:
+    """An open privacy-policy pop-up with Agree / Disagree (ADP) blocks Continue until accepted."""
+    if not await target.get_by_role("button", name=re.compile(r"^\s*(disagree|decline|do not agree)\s*$", re.I)).count():
+        return False
+    agree = target.get_by_role("button", name=re.compile(r"^\s*(i )?(agree|accept)\s*$", re.I))
+    for j in range(await agree.count()):
+        if await agree.nth(j).is_visible():
+            await agree.nth(j).click()
+            await target.wait_for_timeout(1000)
+            log.append("fill  [consent] policy pop-up -> “Agree”")
+            return True
+    return False
 
 
 async def _click(ctx, page, el, log, what):
@@ -206,11 +272,75 @@ async def _heading(target) -> str:
 
 
 async def _fingerprint(target) -> str:
+    """URL + visible headings + the identity of the visible form controls (not their values): a single-page app that
+    reveals new fields after Continue (ADP: email -> phone -> ...) is progress, not a stuck page."""
     try:
-        return await target.evaluate("() => location.href + '|' + [...document.querySelectorAll('h1,h2,h3,legend')]"
-                                     ".filter(e => e.offsetParent).map(e => e.innerText).join('|').slice(0, 400)")
+        return await target.evaluate("""() => location.href + '|' + [...document.querySelectorAll('h1,h2,h3,legend')]
+            .filter(e => e.offsetParent).map(e => e.innerText).join('|').slice(0, 400) + '|' +
+            [...document.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(e => e.offsetParent)
+              .map(e => (e.type || e.tagName) + ':' + (e.name || e.id || e.getAttribute('aria-label') || '')).join(',').slice(0, 1500)""")
     except Exception:
         return ""
+
+
+async def _stuck_details(page, target, nxt, job: dict) -> str:
+    """Why didn't Next advance? Visible errors, invalid / empty required inputs, unticked required boxes, disabled button.
+    Also saves logs/screenshots/job<ID>_stuck.png."""
+    bits = []
+    try:
+        info = await target.evaluate("""() => {
+            const vis = e => !!(e.offsetParent || e.getClientRects().length);
+            const lab = e => (e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label') ||
+                             e.placeholder || e.name || e.id || e.type;
+            const ctl = [...document.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(vis);
+            const invalid = ctl.filter(e => e.matches(':invalid') || e.getAttribute('aria-invalid') === 'true').map(lab);
+            const unticked = ctl.filter(e => ['checkbox', 'radio'].includes(e.type) && !e.checked &&
+                                         (e.required || e.getAttribute('aria-required') === 'true')).map(lab);
+            const alerts = [...document.querySelectorAll('[role=alert], [aria-live=assertive], [class*=error i], [class*=invalid i]')]
+                .filter(vis).map(e => e.innerText.trim()).filter(t => t && t.length < 200);
+            return {invalid: [...new Set(invalid)].slice(0, 4), unticked: [...new Set(unticked)].slice(0, 3),
+                    alerts: [...new Set(alerts)].slice(0, 3)};
+        }""")
+        if info["alerts"]:
+            bits.append("page says: " + " | ".join(a[:100] for a in info["alerts"]))
+        if info["invalid"]:
+            bits.append("invalid: " + ", ".join(x[:50] for x in info["invalid"]))
+        if info["unticked"]:
+            bits.append("unticked required: " + ", ".join(x[:50] for x in info["unticked"]))
+    except Exception:
+        pass
+    try:
+        ctl = await target.evaluate("""() => {
+            const out = [];
+            const walk = (root, depth) => {
+                for (const e of root.querySelectorAll('input[type=checkbox], [role=checkbox], ukg-checkbox, sdf-checkbox, [class*=checkbox i]')) {
+                    if (out.length > 8) return;
+                    const r = e.getBoundingClientRect();
+                    out.push(`${e.tagName.toLowerCase()}${e.type ? '[' + e.type + ']' : ''}${depth ? '@shadow' : ''}` +
+                             ` vis=${r.width > 0 && r.height > 0} chk=${e.checked ?? e.getAttribute('aria-checked')}` +
+                             ` "${((e.innerText || e.getAttribute('aria-label') || (e.parentElement && e.parentElement.innerText) || '').trim()).slice(0, 50)}"`);
+                }
+                for (const h of root.querySelectorAll('*')) if (h.shadowRoot && depth < 3) walk(h.shadowRoot, depth + 1);
+            };
+            walk(document, 0);
+            return out;
+        }""")
+        if ctl:
+            bits.append("checkboxes: " + " ; ".join(ctl))
+    except Exception:
+        pass
+    try:
+        if nxt is not None and not await nxt.is_enabled():
+            bits.append("Next button is disabled")
+    except Exception:
+        pass
+    try:
+        from config import SCREENSHOT_DIR
+        SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        await page.screenshot(path=str(SCREENSHOT_DIR / f"job{job.get('id', 'x')}_stuck.png"), full_page=True)
+    except Exception:
+        pass
+    return ("; ".join(bits) or "no visible error") + f" (heading “{await _heading(target)}”)"
 
 
 async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: bool = False):
@@ -383,8 +513,18 @@ async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: 
             new_fp = await _fingerprint(target)
             stuck = stuck + 1 if new_fp == last_fp == fp else 0
             last_fp = new_fp
+            if stuck >= 1 and not state.get(f"agree_{step}") and await _accept_policy_popup(target, log):
+                state[f"agree_{step}"] = True
+                stuck = 0
+                continue
+            if stuck >= 1 and not state.get(f"unstick_{step}") and await _unstick_consents(target, log):
+                state[f"unstick_{step}"] = True
+                stuck = 0
+                continue
             if stuck >= 2:
-                raise Blocked(f"Stuck on the same page after clicking Next (step {step})")
+                why = await _stuck_details(page, target, nxt, job)
+                log.append(f"stuck {why}")
+                raise Blocked(f"Stuck on the same page after clicking Next (step {step}): {why[:300]}")
             continue
         start = await _visible_button(target, START_RX)
         if start and not fields and await _start_once(state, start, page, log):
@@ -401,7 +541,9 @@ async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: 
                 raise Blocked(f"Unrecognized sign-in page on {urlsplit(page.url).netloc} (“{await _heading(target)}”) — "
                               "no fields/buttons the bot can use; apply manually")
             raise Blocked(f"No application form found on {urlsplit(page.url).netloc} — apply manually")
-        raise Blocked(f"Filled step {step} but found no Next or Submit button on {urlsplit(page.url).netloc}")
+        why = await _stuck_details(page, target, None, job)
+        log.append(f"stuck no Next/Submit: {why}")
+        raise Blocked(f"Filled step {step} but found no Next or Submit button on {urlsplit(page.url).netloc}: {why[:250]}")
     raise Blocked(f"Gave up after {WIZARD_MAX_STEPS} form pages")
 
 

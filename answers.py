@@ -515,6 +515,12 @@ def resolve(f: dict, p: dict) -> Answer:
             return Answer("skip", f"Oracle supporting-documents slot that isn't the résumé (“{ctx[:50]}”)")
         if _has(r"resume|résumé|\bcv\b|curriculum", L):
             return Answer("upload", str(RESUME_PATH))
+        # generic button label ("Upload", "Browse", "Attach") whose surrounding block is about the résumé
+        # (Teradata/gr8People "Upload Resume" page): not a transcript / cover-letter slot
+        if _has(r"^(upload|browse|choose( a)? file|select( a)? file|attach|add( a)? file)$", L) and \
+                re.search(r"\b(upload|attach|add) (your |a )?(resume|résumé|cv)\b|^\s*(resume|résumé|cv)\b", near, re.I | re.M) and \
+                not re.search(r"transcript|cover letter|writing sample|portfolio", near, re.I):
+            return Answer("upload", str(RESUME_PATH), note="résumé upload (from the surrounding text)")
         if _has(r"cover", L):
             return Answer("block", "Required cover letter upload") if req else Answer("skip", "cover letter optional")
         # unlabeled required upload on an application ("From Device", "Upload", "Browse", "Attach") -> résumé
