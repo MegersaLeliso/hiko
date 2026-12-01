@@ -30,13 +30,18 @@ EMAILED_RX = re.compile(r"confirm your identity|registration code|one[- ]time pa
 APP_MFA_RX = re.compile(r"authenticator app|security verify app|text message|sms|phone number ending", re.I)
 LINK_ONLY_RX = re.compile(r"click (on )?the (link|button) in|confirmation link|activation link|verify your e-?mail address by|"
                           r"activate your account", re.I)
+# a subject that is unmistakably a one-time code / email confirmation: accepted from ANY sender when no email names the
+# employer or site (portals often mail from their platform vendor, e.g. Teradata codes come from jobs.gr8people.com)
+STRONG_MAIL_RX = re.compile(r"verification code|one[- ]time (access |pass ?)?code|access code|security code|passcode|"
+                            r"confirm your e-?mail|verify your e-?mail|registration code|activate your account", re.I)
 MAIL_RX = re.compile(r"code|verify|verification|confirm|one-time|passcode|activate|registration|security", re.I)
 CODE_NEAR_RX = re.compile(r"(?:code|passcode|pass code|pin|otp|password)\b[^0-9\n]{0,80}?\b(\d{4,8})\b", re.I)
 CODE_LINE_RX = re.compile(r"^\s*(\d{4,8})\s*$", re.M)
 CODE_INPUTS = ("input[autocomplete='one-time-code']:visible, input[name*='code' i]:visible, input[id*='code' i]:visible, "
                "input[aria-label*='code' i]:visible, input[placeholder*='code' i]:visible, input[name*='otp' i]:visible, "
                "input[id*='otp' i]:visible, input[name*='pin' i]:visible, input[id*='pin' i]:visible, "
-               "input[aria-label*='digit' i]:visible, input[class*='pin' i]:visible, input[class*='code' i]:visible")
+               "input[aria-label*='digit' i]:visible, input[class*='pin' i]:visible, input[class*='code' i]:visible, "
+               "input[class*='otp' i]:visible, input[aria-label*='otp' i]:visible, input[data-testid*='otp' i]:visible")
 RESEND_RX = re.compile(r"send (a )?new code|resend( (the )?code| (the )?e-?mail)?|send (the )?code again|send another", re.I)
 VERIFY_BTN_RX = re.compile(r"^\s*(verify|confirm|submit|continue|next|validate|done|sign ?in|log ?in)\b.{0,20}$", re.I)
 LINK_RX = re.compile(r"verif|confirm|activat|validat|complete (your )?registration|sign ?in", re.I)
@@ -77,6 +82,10 @@ def _hint_words(page_url: str, company: str) -> list[str]:
                       ("greenhouse", "greenhouse"), ("sage", "sage"), ("eightfold", "eightfold"), ("successfactors", "successfactors")):
         if ats in host:
             words.append(word)
+    parts = [p for p in host.split(".") if p not in ("www", "com", "net", "org", "io", "co", "us", "eu")]
+    site = parts[-1] if parts else ""
+    if len(site) > 2 and not site.startswith(("myworkday", "oraclecloud")) and site not in words:
+        words.append(re.sub(r"\d+$", "", site))      # ziprecruiter, teradata, adp, ultipro (recruiting2 -> no)
     if "oraclecloud" in host:
         # Oracle codes come from '<tenant>.fa.sender@workflow…' with no company name in the inbox row
         words.append(host.split(".")[0] + ".fa.sender")
@@ -107,11 +116,23 @@ async def _open_gmail(ctx, view: str):
     return tab
 
 
+async def _refresh(tab):
+    """Reload the Gmail list; a navigation abort (Gmail redirects itself mid-reload) is not fatal."""
+    try:
+        await tab.reload(wait_until="domcontentloaded")
+    except Exception:
+        try:
+            await tab.goto(GMAIL_URL + "#all", wait_until="domcontentloaded")
+        except Exception:
+            pass
+
+
 async def _newest_match(tab, since: float, hints: list[str]):
     """The newest All Mail row that arrived after `since` (epoch seconds) and looks like a verification email
     from this portal (judged from the row's sender/subject/snippet only), or None."""
     rows = tab.locator("div[role=main] tr.zA")
     hint_rx = re.compile("|".join(map(re.escape, hints)), re.I) if hints else None
+    fallback = None
     for i in range(min(await rows.count(), 15)):
         row = rows.nth(i)
         if not await row.is_visible():
@@ -119,13 +140,15 @@ async def _newest_match(tab, since: float, hints: list[str]):
         title = await row.locator("td.xW span[title], td.xW span").first.get_attribute("title") or ""
         ts = _parse_ts(title)
         if ts is not None and ts < since - 90:     # Gmail shows minutes only; allow clock skew
-            return None                            # rows are newest-first: nothing newer below
+            return fallback                        # rows are newest-first: nothing newer below
         text = await row.inner_text()
         # the row shows only the sender's display name ("no-reply"); its address (no-reply@oracle.com) is an attribute
         senders = await row.evaluate("r => [...r.querySelectorAll('[email]')].map(e => e.getAttribute('email')).join(' ')")
         if MAIL_RX.search(text) and (not hint_rx or hint_rx.search(text + " " + senders)):
             return row
-    return None
+        if fallback is None and STRONG_MAIL_RX.search(text):
+            fallback = row       # newest unmistakable code email from another sender (portal vendor)
+    return fallback
 
 
 async def fetch(ctx, since: float, company: str, page_url: str, want: str, log: list, used: set | None = None) -> str:
@@ -155,9 +178,12 @@ async def fetch(ctx, since: float, company: str, page_url: str, want: str, log: 
                         return fresh[-1]
                     if found:
                         log.append("mail  newest code email holds a code already used; waiting for a newer one")
-                        await tab.goto(GMAIL_URL + "#all")
+                        try:
+                            await tab.goto(GMAIL_URL + "#all")
+                        except Exception:
+                            pass
                         await tab.wait_for_timeout(POLL_EVERY_S * 1000)
-                        await tab.reload(wait_until="domcontentloaded")
+                        await _refresh(tab)
                         await tab.wait_for_timeout(1500)
                         continue
                 else:
@@ -168,9 +194,12 @@ async def fetch(ctx, since: float, company: str, page_url: str, want: str, log: 
                             return href
                 log.append(f"mail  newest match “{subject[:60]}” had no {want}; still waiting")
                 since = time.time()      # don't re-open the same email
-                await tab.goto(GMAIL_URL + "#all")
+                try:
+                    await tab.goto(GMAIL_URL + "#all")
+                except Exception:
+                    pass
             await tab.wait_for_timeout(POLL_EVERY_S * 1000)
-            await tab.reload(wait_until="domcontentloaded")
+            await _refresh(tab)
             await tab.wait_for_timeout(1500)
         raise Blocked(f"No verification {want} arrived in Gmail within {POLL_FOR_S}s — check your inbox, then re-run this job")
     finally:
@@ -217,7 +246,10 @@ async def enter_code(target, code: str, log: list) -> bool:
 async def is_verification_page(target, email: str) -> str | None:
     """'code' / 'link' if the page is waiting for something we emailed, else None."""
     try:
-        body = (await target.inner_text("body"))[:4000]
+        # an open modal first: on long pages (ZipRecruiter) the code dialog sits after thousands of characters of listings
+        dialog = await target.evaluate("() => [...document.querySelectorAll('[role=dialog], [aria-modal=true], dialog[open]')]"
+                                       ".filter(e => e.offsetParent || e.getClientRects().length).map(e => e.innerText).join('\\n')")
+        body = ((dialog or "") + "\n" + await target.inner_text("body"))[:4000]
     except Exception:
         return None
     if not EMAILED_RX.search(body) or APP_MFA_RX.search(body):

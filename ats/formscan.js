@@ -96,6 +96,8 @@
   };
   const machineName = (s) => !s || (/^[\w\-\[\].:]+$/.test(s) && (/\d|_/.test(s) || (/[a-z][A-Z]/.test(s) && s.length >= 15)));
 
+  // placeholder names some UI kits put in aria-label ("checkbox label", "otp-input"): not a real label
+  const junkLabel = (t) => /^(checkbox|radio|input|text|field|otp|select|toggle)([ _-]?(label|input|field|box))?$/i.test(clean(t || ""));
   const labelFor = (el) => {
     const by = el.getAttribute("aria-labelledby");
     if (by) {
@@ -103,7 +105,7 @@
       if (clean(t)) return clean(t);
     }
     if (el.labels && el.labels.length && clean(el.labels[0].innerText)) return clean(el.labels[0].innerText);
-    if (el.getAttribute("aria-label")) return clean(el.getAttribute("aria-label"));
+    if (el.getAttribute("aria-label") && !junkLabel(el.getAttribute("aria-label"))) return clean(el.getAttribute("aria-label"));
     const wrap = el.closest("label");
     if (wrap && clean(wrap.innerText)) return clean(wrap.innerText);
     const anc = ancestorForLabel(el);
