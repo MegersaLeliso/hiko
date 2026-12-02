@@ -1,13 +1,10 @@
 {% if j.status in ('APPLIED', 'MANUALLY_APPLIED') %}
 {% set o = j.outcome or 'waiting' %}
-{% set cls = {'interview': 'bg-emerald-100 text-emerald-800 ring-emerald-300', 'assessment': 'bg-violet-100 text-violet-800 ring-violet-300',
-              'rejected': 'bg-rose-100 text-rose-700 ring-rose-200', 'waiting': 'bg-slate-100 text-slate-600 ring-slate-200'}[o] %}
 <div class="flex flex-wrap items-center gap-2">
-  <span class="rounded px-2 py-0.5 text-xs font-semibold ring-1 {{ cls }}">{{ '★ ' if o == 'interview' }}{{ o | capitalize }}</span>
   <select name="outcome" hx-post="/jobs/{{ j.id }}/outcome" hx-trigger="change" hx-target="#oc-{{ j.id }}"
-          title="Change the status by hand" class="rounded border border-slate-300 bg-white px-1 py-0.5 text-xs text-slate-600">
-    {% for x in outcomes %}<option value="{{ x }}" {% if x == o %}selected{% endif %}>{{ x | capitalize }}</option>{% endfor %}
+          title="Change the status by hand" class="mini-select o-{{ o }}" aria-label="Outcome (change by hand)">
+    {% for x in outcomes %}<option value="{{ x }}" {% if x == o %}selected{% endif %}>{{ '★ ' if x == 'interview' }}{{ x | capitalize }}</option>{% endfor %}
   </select>
 </div>
-{% if j.outcome_note %}<div class="mt-1 text-xs text-slate-500" title="{{ j.outcome_note }}">{{ j.outcome_note[:200] }}{% if j.outcome_updated_at %} <span class="text-slate-400">(updated {{ j.outcome_updated_at | local }})</span>{% endif %}</div>{% endif %}
-{% else %}<span class="text-xs text-slate-400">not submitted</span>{% endif %}
+{% if j.outcome_note %}<div class="meta mt-1" title="{{ j.outcome_note }}">{{ j.outcome_note[:160] }}</div>{% endif %}
+{% else %}<span class="meta">—</span>{% endif %}

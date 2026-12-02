@@ -1,23 +1,17 @@
-<div class="flex flex-wrap items-center gap-3">
-  <div class="rounded-lg bg-white px-3 py-1.5 text-sm shadow-sm ring-1 {{ 'ring-rose-300' if today >= cap else 'ring-slate-200' }}"
-       title="Live submissions since midnight (New York time); the bot stops at the daily cap">
-    <span class="font-semibold {{ 'text-rose-600' if today >= cap else 'text-emerald-700' }}">{{ today }} / {{ cap }}</span>
-    <span class="text-slate-500">submitted today</span>
-  </div>
-  <div class="inline-flex rounded-lg bg-slate-200 p-0.5 text-sm font-medium" role="group" aria-label="Run mode">
-    <button hx-post="/mode" hx-vals='{"mode": "dry"}' hx-target="#hdr" title="Fill forms but never submit — for testing a brand-new site" {% if mode == 'dry' %}disabled{% endif %}
-            class="rounded-md px-3 py-1 {{ 'bg-white text-slate-800 shadow' if mode == 'dry' else 'text-slate-500 hover:text-slate-700' }}">Dry-Run</button>
+{# One mode control (it IS the dry-run warning), auto-run, run now. #}
+<div class="flex flex-wrap items-center gap-2">
+  <div class="seg {{ 'seg-live' if mode == 'live' }}" role="group" aria-label="Run mode"
+       title="{{ 'Dry-run: forms are filled but never submitted' if mode == 'dry' else 'Live: clean forms on approved sites are submitted, up to ' ~ cap ~ ' per day' }}">
+    <button hx-post="/mode" hx-vals='{"mode": "dry"}' hx-target="#hdr" {% if mode == 'dry' %}disabled{% endif %}
+            class="{{ 'on-dry' if mode == 'dry' }}">{{ '◐ Dry-run · nothing submits' if mode == 'dry' else 'Dry-run' }}</button>
     <button hx-post="/mode" hx-vals='{"mode": "live"}' hx-target="#hdr" {% if mode == 'live' %}disabled{% endif %}
-            class="rounded-md px-3 py-1 {{ 'bg-rose-600 text-white shadow' if mode == 'live' else 'text-slate-500 hover:text-slate-700' }}">Live</button>
+            class="{{ 'on-live' if mode == 'live' }}">{{ '● Live' if mode == 'live' else 'Live' }}</button>
   </div>
-  <button hx-post="/autorun" hx-target="#hdr"
-          title="Every {{ auto.interval_hours }}h: scout intern-list.com, filter Summer 2027 SWE, apply on approved sites (skips {{ auto.defer_ats|join(', ') }}); stops at the daily cap. Runs while this dashboard is open.{% if auto.last_start %} Last: {{ auto.last_start[11:16] }} — {{ auto.last_note }}{% endif %}"
-          class="rounded-lg px-3 py-1.5 text-sm font-medium shadow-sm ring-1 {{ 'bg-emerald-50 text-emerald-700 ring-emerald-300' if auto.enabled else 'bg-white text-slate-500 ring-slate-200' }}">
-    ⏱ Auto-run every {{ auto.interval_hours }}h: {{ 'On' if auto.enabled else 'Off' }}{% if auto.enabled and auto_next %} · next {{ auto_next.strftime('%H:%M') }}{% endif %}
+  <button hx-post="/autorun" hx-target="#hdr" class="btn-ghost {{ 'is-on' if auto.enabled }}"
+          title="Auto-run every {{ auto.interval_hours }}h: {{ 'On' if auto.enabled else 'Off' }} (click to toggle). Scouts listings, filters, applies on approved sites (skips {{ auto.defer_ats|join(', ') }}); stops at the daily cap.{% if auto.last_start %} Last: {{ auto.last_start[11:16] }} — {{ auto.last_note }}{% endif %}">
+    ⏱ {% if auto.enabled and auto_next %}next {{ auto_next.strftime('%H:%M') }}{% else %}auto off{% endif %}
   </button>
   <span id="run-msg" class="text-sm"></span>
   <button hx-post="/run" hx-target="#run-msg" {% if running %}disabled{% endif %}
-          class="rounded-lg px-4 py-2 text-white font-semibold shadow disabled:opacity-50 {{ 'bg-rose-600 hover:bg-rose-700' if mode == 'live' else 'bg-indigo-600 hover:bg-indigo-700' }}">
-    ▶ Run Now{{ ' (LIVE)' if mode == 'live' else '' }}
-  </button>
+          class="btn {{ 'btn-live' if mode == 'live' else 'btn-primary' }}">▶ Run now</button>
 </div>
