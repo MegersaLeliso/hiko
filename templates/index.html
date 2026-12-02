@@ -4,53 +4,81 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hiko</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff7a1a'/%3E%3Ctext x='16' y='23' font-family='Arial' font-weight='700' font-size='20' fill='%23111113' text-anchor='middle'%3Eh%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@600;700;800&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com/3.4.16"></script>
   <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <link rel="stylesheet" href="/static/hiko.css">
 </head>
-<body class="bg-slate-50 text-slate-800 min-h-screen">
-  <div class="max-w-7xl mx-auto px-4 py-6">
-    <header class="flex flex-wrap items-center justify-between gap-3 mb-6">
-      <div>
-        <h1 class="text-2xl font-bold tracking-tight">Hiko</h1>
-        <p class="text-sm font-medium text-slate-600">Stateful Application &amp; Routing Engine</p>
-        <p class="text-xs text-slate-400">intern-list.com → filter → Greenhouse · Lever · Ashby · Eightfold · iCIMS · Workday (+ Avature)</p>
-      </div>
-      <div id="hdr" hx-get="/partials/header" hx-trigger="load, every 15s" hx-swap="innerHTML"></div>
-    </header>
+<body>
+  <!-- dark top band: mode, today's progress, the two queues -->
+  <div class="band">
+    <div class="wrap">
+      <header class="flex flex-wrap items-center justify-between gap-3 pt-5">
+        <div class="flex items-baseline gap-3">
+          <span class="wordmark">hiko<span class="dot">.</span></span>
+          <span class="motto">Find · Apply · <b>Grow</b></span>
+        </div>
+        <div id="hdr" hx-get="/partials/header" hx-trigger="load, every 15s" hx-swap="innerHTML"></div>
+      </header>
 
-    <div id="stats" hx-get="/partials/stats" hx-trigger="load, every 4s" hx-swap="innerHTML"></div>
+      <div id="stats" class="mt-5" hx-get="/partials/stats" hx-trigger="load, every 4s" hx-swap="innerHTML"></div>
 
-    <nav class="mt-8 border-b border-slate-200 flex gap-1" id="tabs">
-      {% for key, t in tabs.items() %}
-      <button data-tab="{{ key }}"
-              hx-get="/partials/tab/{{ key }}" hx-target="#tab-body" hx-include="#search,#source"
-              onclick="selectTab(this)"
-              class="tab px-4 py-2 -mb-px border-b-2 text-sm font-medium {{ 'border-indigo-600 text-indigo-700' if loop.first else 'border-transparent text-slate-500 hover:text-slate-700' }}">
-        {{ t[0] }}
-      </button>
-      {% endfor %}
-      <select id="source" name="source" title="Listing source"
-              class="ml-auto my-1 rounded-md border border-slate-300 px-2 py-1 text-sm"
-              hx-trigger="change" hx-get="/partials/tab/needs" hx-target="#tab-body" hx-include="#search,#source"
-              hx-on::config-request="event.detail.path='/partials/tab/'+document.querySelector('.tab.border-indigo-600').dataset.tab">
-        <option value="">All sources</option><option value="intern_list">intern-list</option>
-        <option value="simplify_summer2027">Simplify Summer 2027</option>
-      </select>
-      <input id="search" name="q" type="search" placeholder="Search company / title / reason"
-             class="my-1 w-64 rounded-md border border-slate-300 px-3 py-1 text-sm" hx-include="#source"
-             hx-trigger="input changed delay:300ms, search" hx-get="/partials/tab/needs" hx-target="#tab-body"
-             hx-on::config-request="event.detail.path='/partials/tab/'+document.querySelector('.tab.border-indigo-600').dataset.tab">
-    </nav>
-    <div id="tab-body" class="mt-4" hx-get="/partials/tab/needs" hx-trigger="load"></div>
+      {% set tab_labels = {'needs': 'Needs Me', 'applied': 'Applied', 'filtered': 'Filtered out'} %}
+      <nav class="tabbar" id="tabs">
+        {% for key, t in tabs.items() %}
+        <button data-tab="{{ key }}" type="button"
+                hx-get="/partials/tab/{{ key }}" hx-target="#tab-body" hx-include="#search,#source"
+                onclick="selectTab(this)" aria-selected="{{ 'true' if loop.first else 'false' }}"
+                class="tab {{ 'is-active' if loop.first }} {{ 'tab-link' if key == 'filtered' }}"
+                {% if key == 'applied' %}title="Submitted applications (dry-run-ready jobs are listed here too)"{% endif %}>
+          {{ tab_labels.get(key, t[0]) }}{% if key in m.tabs %} <span class="n num" id="cnt-{{ key }}">{{ m.tabs[key] }}</span>{% endif %}
+        </button>
+        {% endfor %}
+      </nav>
+    </div>
   </div>
+
+  <!-- clean white body: filter + queue -->
+  <main class="wrap py-5">
+    <div class="toolbar">
+      <input type="hidden" id="source" name="source" value="">   <!-- all sources; ?source= still works on the routes -->
+      <input id="search" name="q" type="search" placeholder="Search company, role, reason" class="search" hx-include="#source"
+             hx-trigger="input changed delay:300ms, search" hx-get="/partials/tab/needs" hx-target="#tab-body"
+             hx-on::config-request="event.detail.path='/partials/tab/'+currentTab()">
+    </div>
+    <div id="tab-body" class="mt-4" hx-get="/partials/tab/needs" hx-trigger="load"></div>
+  </main>
 <script>
+// keep the run-log panel open/closed across the 4s refresh
+let logOpen = false;
+document.addEventListener('toggle', e => { if (e.target.id === 'lastrun') logOpen = e.target.open; }, true);
+document.addEventListener('htmx:afterSwap', e => {
+  if (e.detail.target.id === 'stats') { const d = document.getElementById('lastrun'); if (d && logOpen) d.open = true; }
+});
+// close an open ⋯ menu when clicking elsewhere
+document.addEventListener('click', e => {
+  document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; });
+});
+function currentTab() {
+  const t = document.querySelector('.tab.is-active');
+  return t ? t.dataset.tab : 'needs';
+}
 function selectTab(btn) {
-  document.querySelectorAll('.tab').forEach(b => {
-    b.classList.remove('border-indigo-600', 'text-indigo-700');
-    b.classList.add('border-transparent', 'text-slate-500');
-  });
-  btn.classList.add('border-indigo-600', 'text-indigo-700');
-  btn.classList.remove('border-transparent', 'text-slate-500');
+  document.querySelectorAll('.tab').forEach(b => { b.classList.remove('is-active'); b.setAttribute('aria-selected', 'false'); });
+  btn.classList.add('is-active'); btn.setAttribute('aria-selected', 'true');
+}
+function goTab(name) {
+  const b = document.querySelector('.tab[data-tab="' + name + '"]');
+  if (b) { selectTab(b); htmx.trigger(b, 'click'); }
+}
+function filterKind(chip) {        // Needs Me: show one blocker group (client-side)
+  const k = chip.dataset.kind;
+  document.querySelectorAll('.chip.kind').forEach(c => c.classList.remove('on'));
+  chip.classList.add('on');
+  document.querySelectorAll('tr[data-kind]').forEach(r => { r.style.display = (!k || r.dataset.kind === k) ? '' : 'none'; });
 }
 </script>
 </body>

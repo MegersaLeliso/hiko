@@ -10,6 +10,7 @@
 !/*.py
 !/ats/
 !/templates/
+!/static/
 !/tests/
 !/data/
 /data/*

@@ -1,96 +1,113 @@
-{% if not jobs %}
-<p class="text-slate-500 text-sm py-8 text-center">Nothing here yet.</p>
-{% endif %}
 {% if tab == 'needs' %}
-<div class="mb-3 flex flex-wrap items-center gap-3">
-  <button hx-post="/needs/rerun" hx-target="#rerun-msg"
-          hx-confirm="Re-queue every Needs Me job (except unconfirmed submits, LinkedIn and not-eligible ones) and run the applier now?"
-          class="rounded-lg bg-amber-500 px-3 py-1.5 text-sm font-semibold text-white shadow hover:bg-amber-600">↻ Re-run Applier on Needs Me</button>
-  <span id="rerun-msg" class="text-sm"></span>
+{% set counts = {} %}
+{% for j in jobs %}{% set k = (j.blocker_reason | blocker_kind)[0] %}{% set _ = counts.update({k: (counts.get(k) or 0) + 1}) %}{% endfor %}
+<div class="subbar">
+  <div class="flex flex-wrap items-center gap-2">
+    <button type="button" class="chip kind on" data-kind="" onclick="filterKind(this)">All <span class="n">{{ jobs|length }}</span></button>
+    {% for key, label in [('question', 'Questions'), ('access', 'Sign-in / CAPTCHA'), ('visa', 'Visa / Auth'), ('other', 'Other')] %}
+      {% if counts.get(key) %}<button type="button" class="chip kind" data-kind="{{ key }}" onclick="filterKind(this)">{{ label }} <span class="n">{{ counts[key] }}</span></button>{% endif %}
+    {% endfor %}
+  </div>
+  <div class="flex items-center gap-2">
+    <span id="rerun-msg" class="text-sm"></span>
+    <button hx-post="/needs/rerun" hx-target="#rerun-msg"
+            hx-confirm="Re-queue every Needs Me job (except unconfirmed submits, LinkedIn and not-eligible ones) and run the applier now?"
+            class="btn btn-sm">↻ Re-run all</button>
+  </div>
 </div>
-{% endif %}
-{% if tab == 'applied' %}
+{% elif tab == 'applied' %}
 {% set pills = [('', 'All', oc.all), ('interview', 'Interviews', oc.interview), ('assessment', 'Assessments', oc.assessment),
                 ('waiting', 'Waiting', oc.waiting), ('rejected', 'Rejected', oc.rejected)] %}
-<div class="mb-3 flex flex-wrap items-center gap-2">
-  {% for key, label, n in pills %}
-  {% set on = (outcome or '') == key %}
-  <button hx-get="/partials/tab/applied?outcome={{ key }}" hx-target="#tab-body" hx-include="#search,#source"
-          class="rounded-full px-3 py-1 text-sm font-medium ring-1
-          {% if key == 'interview' %}{{ 'bg-emerald-600 text-white ring-emerald-600' if on else 'bg-amber-50 text-emerald-800 ring-amber-300 hover:bg-amber-100' }}
-          {% elif on %}bg-slate-800 text-white ring-slate-800{% else %}bg-white text-slate-600 ring-slate-300 hover:bg-slate-100{% endif %}">
-    {% if key == 'interview' %}★ {% endif %}{{ label }} <span class="ml-1 font-semibold">{{ n }}</span>
-  </button>
-  {% endfor %}
-  <span class="ml-auto"></span>
-  <span id="sync-msg" class="text-sm"></span>
-  <button hx-post="/sync-email" hx-target="#sync-msg" title="Read Gmail for interview invites, assessments and rejections"
-          class="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white shadow hover:bg-indigo-700">✉ Sync Email Status</button>
+<div class="subbar">
+  <div class="flex flex-wrap items-center gap-2">
+    {% for key, label, n in pills %}
+    <button hx-get="/partials/tab/applied?outcome={{ key }}" hx-target="#tab-body" hx-include="#search,#source"
+            class="chip {{ 'on' if (outcome or '') == key }}">{% if key == 'interview' %}<span class="star" aria-hidden="true">★</span>{% endif %}{{ label }} <span class="n">{{ n }}</span></button>
+    {% endfor %}
+  </div>
+  <div class="flex items-center gap-2">
+    <span id="sync-msg" class="text-sm"></span>
+    <button hx-post="/sync-email" hx-target="#sync-msg" title="Read Gmail for interview invites, assessments and rejections"
+            class="btn btn-sm"><svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="m3.5 6 6.5 5 6.5-5"/></svg>Sync email</button>
+  </div>
 </div>
 {% endif %}
-{% if jobs %}
-<div class="overflow-x-auto rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
-<table class="min-w-full text-sm">
-  <thead class="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
+
+{% if not jobs %}
+<div class="empty">
+  <div class="font-display text-lg font-semibold">{{ 'Nothing needs you right now' if tab == 'needs' else 'Nothing here yet' }}</div>
+  <div class="meta mt-1">{{ 'Every blocked job is handled.' if tab == 'needs' else 'Jobs show up here as the pipeline runs.' }}</div>
+</div>
+{% else %}
+<div class="card">
+<table class="tbl">
+  <thead>
     <tr>
-      <th class="px-3 py-2">Company / Role</th>
-      <th class="px-3 py-2">Posted</th>
-      {% if tab == 'needs' %}<th class="px-3 py-2">Blocker</th><th class="px-3 py-2"></th>
-      {% elif tab == 'applied' %}<th class="px-3 py-2">Outcome</th><th class="px-3 py-2">Status</th><th class="px-3 py-2">ATS</th><th class="px-3 py-2">When</th>
-      {% else %}<th class="px-3 py-2">Why filtered</th><th class="px-3 py-2"></th>{% endif %}
+      <th>Job</th>
+      {% if tab == 'needs' %}<th>Blocked by</th><th class="w-0"></th>
+      {% elif tab == 'applied' %}<th>Outcome</th><th>Status</th>
+      {% else %}<th>Why filtered</th><th class="w-0"></th>{% endif %}
     </tr>
   </thead>
-  <tbody class="divide-y divide-slate-100">
+  <tbody>
   {% for j in jobs %}
-    <tr class="align-top hover:bg-slate-50">
-      <td class="px-3 py-2 w-1/3">
-        <div class="font-semibold">{{ j.company }}{% if j.source == 'simplify_summer2027' %}
-          <span class="ml-1 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700" title="Found on SimplifyJobs/Summer2027-Internships{% if j.rank_score is not none %} · rank {{ j.rank_score }}{% endif %}">Simplify</span>{% endif %}</div>
-        <a class="text-indigo-700 hover:underline" target="_blank" href="{{ j.apply_url or j.source_url }}">{{ j.title }}</a>
-        <div class="text-xs text-slate-400">{{ j.location }}{% if j.graduate_time %} · grad: {{ j.graduate_time }}{% endif %}</div>
+    {% set bk = (j.blocker_reason | blocker_kind) if tab == 'needs' else None %}
+    <tr {% if bk %}data-kind="{{ bk[0] }}"{% endif %}>
+      <td class="job">
+        <div class="co">{{ j.company }}{% if j.source == 'simplify_summer2027' %} <span class="badge badge-simplify" title="Found on SimplifyJobs/Summer2027-Internships">Simplify</span>{% endif %}</div>
+        <a class="role" target="_blank" rel="noopener" href="{{ j.apply_url or j.source_url }}">{{ j.title }}</a>
+        <div class="meta">{{ j.location or '—' }}{% if j.posted_date %} · posted {{ j.posted_date }}{% endif %}</div>
         {% if tab in ('needs', 'applied') %}{% include "_resume.html" %}{% endif %}
       </td>
-      <td class="px-3 py-2 whitespace-nowrap text-slate-500">{{ j.posted_date }}</td>
       {% if tab == 'needs' %}
-        <td class="px-3 py-2 text-amber-800">
-          {{ j.blocker_reason }}
-          {% if j.run_log %}<details class="mt-1 text-xs text-slate-500"><summary class="cursor-pointer">applier log</summary><pre class="whitespace-pre-wrap">{{ j.run_log }}</pre></details>{% endif %}
+        <td class="blocker">
+          {% if bk[0] == 'visa' %}<span class="badge badge-risk mb-1">Visa / Auth — your answer needed</span>{% endif %}
+          {% set long = (j.blocker_reason or '')|length > 160 or ' | ' in (j.blocker_reason or '') %}
+          {% if long or j.run_log %}
+          <details class="more">
+            <summary><div class="clamp">{{ j.blocker_reason | blocker_html }}</div><span class="more-link">more</span></summary>
+            {% if j.run_log %}<pre class="logpre">{{ j.run_log }}</pre>{% endif %}
+          </details>
+          {% else %}{{ j.blocker_reason | blocker_html }}{% endif %}
         </td>
-        <td class="px-3 py-2 whitespace-nowrap" id="act-{{ j.id }}">
-          <a href="{{ j.apply_url or j.source_url }}" target="_blank" class="mr-2 rounded-md border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100">Open ↗</a>
-          <button hx-post="/jobs/{{ j.id }}/mark-applied" hx-target="#act-{{ j.id }}"
-                  class="rounded-md bg-emerald-600 px-2 py-1 text-xs font-semibold text-white hover:bg-emerald-700">Mark as Applied</button>
-          <button hx-post="/jobs/{{ j.id }}/retry" hx-target="#act-{{ j.id }}" title="You fixed the blocker — let the bot try again on the next run"
-                  class="ml-1 rounded-md border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100">Retry</button>
-          <button hx-post="/jobs/{{ j.id }}/dismiss" hx-target="#act-{{ j.id }}" title="Not interested / not eligible — hide it"
-                  class="ml-1 rounded-md border border-rose-200 px-2 py-1 text-xs text-rose-700 hover:bg-rose-50">Dismiss</button>
+        <td id="act-{{ j.id }}" class="acts">
+          <div class="actions">
+            <a href="{{ j.apply_url or j.source_url }}" target="_blank" rel="noopener" class="btn btn-sm btn-primary">Open ↗</a>
+            <button hx-post="/jobs/{{ j.id }}/retry" hx-target="#act-{{ j.id }}" title="You fixed the blocker — let the bot try again on the next run"
+                    class="btn btn-sm">Retry</button>
+            <button hx-post="/jobs/{{ j.id }}/mark-applied" hx-target="#act-{{ j.id }}" title="You applied yourself" class="btn btn-sm">✓ Applied</button>
+            <details class="menu">
+              <summary class="btn btn-sm btn-icon" aria-label="More actions" title="More actions">⋯</summary>
+              <div class="menu-panel">
+                <button hx-post="/jobs/{{ j.id }}/dismiss" hx-target="#act-{{ j.id }}" title="Not interested / not eligible — hide it"
+                        class="menu-item danger">Dismiss job</button>
+              </div>
+            </details>
+          </div>
         </td>
       {% elif tab == 'applied' %}
-        <td class="px-3 py-2 w-1/3" id="oc-{{ j.id }}">{% include "_outcome.html" %}</td>
-        <td class="px-3 py-2">
-          {% if j.status == 'APPLIED' %}<span class="rounded bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">Submitted</span>
-          {% elif j.status == 'DRY_RUN_READY' %}<span class="rounded bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700">Dry-run ready</span>
-          {% else %}<span class="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">Applied by you</span>{% endif %}
-          {% if j.run_log %}<details class="mt-1 text-xs text-slate-500"><summary class="cursor-pointer">what was filled</summary><pre class="whitespace-pre-wrap">{{ j.run_log }}</pre></details>{% endif %}
-        </td>
-        <td class="px-3 py-2">
-          <span class="capitalize">{{ j.ats or '—' }}</span>
+        <td class="outcome" id="oc-{{ j.id }}">{% include "_outcome.html" %}</td>
+        <td class="status">
+          {% if j.status == 'APPLIED' %}<span class="badge badge-ok">Submitted</span>
+          {% elif j.status == 'DRY_RUN_READY' %}<span class="badge badge-ready">Ready (dry run)</span>
+          {% else %}<span class="badge badge-muted">Applied by you</span>{% endif %}
+          <div class="meta mt-1">{% if j.ats %}<span class="capitalize">{{ j.ats }}</span> · {% endif %}{{ (j.applied_at or j.updated_at) | local }}</div>
           {% if j.status == 'DRY_RUN_READY' %}
-            <div class="mt-1 flex flex-wrap items-center gap-1" id="appr-{{ j.id }}">
-              {% if j.shot %}<a href="/screenshots/{{ j.shot }}" target="_blank" class="rounded-md border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-100">Screenshot ↗</a>{% endif %}
-              {% if j.site_approved %}<span class="text-xs text-emerald-700">live-approved</span>
+            <div class="mt-1.5 flex flex-wrap items-center gap-1" id="appr-{{ j.id }}">
+              {% if j.shot %}<a href="/screenshots/{{ j.shot }}" target="_blank" class="btn btn-sm">Screenshot ↗</a>{% endif %}
+              {% if j.site_approved %}<span class="badge badge-ok">live-approved</span>
               {% else %}<button hx-post="/approve" hx-vals='{"site": "{{ j.site_key }}"}' hx-target="#appr-{{ j.id }}"
                    hx-confirm="Allow --live to auto-submit every “{{ j.site_key }}” form from now on? Only approve after checking this screenshot."
-                   class="rounded-md bg-sky-600 px-2 py-0.5 text-xs font-semibold text-white hover:bg-sky-700">Approve “{{ j.site_key }}” for live</button>{% endif %}
+                   class="btn btn-sm btn-approve">Approve “{{ j.site_key }}” for live</button>{% endif %}
             </div>
           {% endif %}
+          {% if j.run_log %}<details class="more mt-1"><summary><span class="more-link">what was filled</span></summary><pre class="logpre">{{ j.run_log }}</pre></details>{% endif %}
         </td>
-        <td class="px-3 py-2 whitespace-nowrap text-slate-500">{{ (j.applied_at or j.updated_at) | local }}</td>
       {% else %}
-        <td class="px-3 py-2 text-slate-600">{{ j.filter_reason }}</td>
-        <td class="px-3 py-2 whitespace-nowrap" id="act-{{ j.id }}">
+        <td class="blocker">{{ j.filter_reason }}</td>
+        <td id="act-{{ j.id }}" class="acts">
           <button hx-post="/jobs/{{ j.id }}/restore" hx-target="#act-{{ j.id }}"
-                  class="rounded-md border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100" title="Filter was wrong — send it to the applier">Override</button>
+                  class="btn btn-sm" title="Filter was wrong — send it to the applier">Override</button>
         </td>
       {% endif %}
     </tr>

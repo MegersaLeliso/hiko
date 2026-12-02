@@ -12,7 +12,9 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup, escape
 
 import db
 from applier import approve_site, approved_sites
@@ -22,6 +24,60 @@ from config import DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG
 app = FastAPI()
 templates = Jinja2Templates(directory=str(ROOT / "templates"))
 templates.env.filters["local"] = db.to_local
+app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
+
+# ---------------- presentation-only helpers (read-only; no behavior or data changes)
+BLOCKER_KINDS = [   # 5 triage groups; first match wins; visa/work-auth first so it is never hidden inside "questions"
+    ("visa", "Visa / Auth", re.compile(r"visa|sponsor|\bOPT\b|work authori|citizenship|U\.?S\. person", re.I)),
+    ("access", "Sign-in / CAPTCHA", re.compile(r"captcha|bot-check|robot|sign[- ]?in|log ?in|create an account|password|\bMFA\b|"
+                                              r"security code|verification code", re.I)),
+    ("question", "Questions", re.compile(r"not covered by profile|question", re.I)),
+]
+
+
+def blocker_kind(reason: str | None) -> tuple[str, str]:
+    for key, label, rx in BLOCKER_KINDS:
+        if rx.search(reason or ""):
+            return key, label
+    return "other", "Other"          # site / form / résumé / anything else
+
+
+def blocker_html(reason: str | None) -> Markup:
+    """Escape, split ' | '-joined reasons into lines, bold the quoted question/field."""
+    parts = [p.strip() for p in (reason or "").split(" | ") if p.strip()]
+    out = []
+    for p in parts:
+        t = str(escape(p))
+        t = re.sub(r"“([^”]{1,400})”", r"<strong>“\1”</strong>", t)
+        out.append(f"<li>{t}</li>")
+    return Markup(f'<ul class="blk">{"".join(out)}</ul>') if out else Markup("")
+
+
+templates.env.filters["blocker_kind"] = blocker_kind
+templates.env.filters["blocker_html"] = blocker_html
+
+
+def momentum() -> dict:
+    """Today's progress, 7-day submissions, dry-run-ready count and tab counts for the dark top band."""
+    today = datetime.now(db.LOCAL_TZ).date()
+    days = [today - timedelta(days=i) for i in range(6, -1, -1)]
+    per_day = {d: 0 for d in days}
+    with db.connect() as c:
+        for (ts,) in c.execute("SELECT applied_at FROM jobs WHERE status='APPLIED' AND applied_at IS NOT NULL"):
+            try:
+                dt = datetime.fromisoformat(ts)
+                dt = dt if dt.tzinfo else dt.replace(tzinfo=db.timezone.utc)
+                d = dt.astimezone(db.LOCAL_TZ).date()
+            except ValueError:
+                continue
+            if d in per_day:
+                per_day[d] += 1
+        st = dict(c.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
+    top = max(per_day.values()) or 1
+    week = [{"label": d.strftime("%a")[:2], "date": d.isoformat(), "n": n, "pct": round(100 * n / top),
+             "today": d == today} for d, n in per_day.items()]
+    return {"week": week, "week_total": sum(per_day.values()), "ready": st.get("DRY_RUN_READY", 0),
+            "tabs": {"needs": st.get("NEEDS_YOU", 0), "applied": st.get("APPLIED", 0) + st.get("MANUALLY_APPLIED", 0)}}
 MODE_FILE = DATA_DIR / "dashboard_mode.json"
 # Needs Me rows that "Re-run Applier" must never touch: possible duplicate submissions, LinkedIn, ineligible
 NO_RERUN = re.compile(r"no confirmation|resubmit|linkedin|^not eligible", re.I)
@@ -155,7 +211,7 @@ def toggle_autorun(request: Request):
 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
-    return templates.TemplateResponse(request, "index.html", {"tabs": TABS})
+    return templates.TemplateResponse(request, "index.html", {"tabs": TABS, "m": momentum(), "s": stats()})
 
 
 @app.get("/partials/header", response_class=HTMLResponse)
@@ -176,7 +232,9 @@ def partial_stats(request: Request):
     tail = ""
     if LOG_FILE.exists():
         tail = "\n".join(LOG_FILE.read_text().splitlines()[-14:])
-    return templates.TemplateResponse(request, "_stats.html", {"s": stats(), "running": running(), "tail": tail})
+    return templates.TemplateResponse(request, "_stats.html", {"s": stats(), "m": momentum(), "running": running(), "tail": tail,
+                                                              "today": db.live_applied_today(), "cap": DAILY_LIVE_CAP,
+                                                              "auto": autorun_cfg(), "mode": get_mode()})
 
 
 SUBMITTED = "status IN ('APPLIED','MANUALLY_APPLIED')"

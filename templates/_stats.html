@@ -1,27 +1,26 @@
-<div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-  <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
-    <div class="text-xs uppercase tracking-wide text-slate-500">Total Scraped</div>
-    <div class="text-3xl font-bold">{{ s.total }}</div>
-    <div class="text-xs text-slate-400">{{ s.pending }} still in pipeline</div>
-    {% if s.sources %}<div class="text-xs text-slate-400">{% for k, v in s.sources.items() %}{{ 'Simplify' if k == 'simplify_summer2027' else 'intern-list' }} {{ v[0] }} ({{ v[1] }} applied){% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+{# Dark band: today toward the cap + small 7-day chart · one actionable hint · last run. Refreshed every 4s. #}
+{% set pct = [100, (100 * today / cap) | round | int] | min if cap else 0 %}
+<div class="today">
+  <div class="today-main">
+    <div class="today-n num">{{ today }}<span> / {{ cap }} today</span></div>
+    <div class="bar {{ 'full' if today >= cap }}" role="progressbar" aria-label="Submitted today" aria-valuemin="0"
+         aria-valuemax="{{ cap }}" aria-valuenow="{{ today }}"><i style="width: {{ pct }}%"></i></div>
   </div>
-  <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
-    <div class="text-xs uppercase tracking-wide text-slate-500">Filtered Out</div>
-    <div class="text-3xl font-bold text-slate-600">{{ s.filtered }}</div>
+  <div class="week" role="img" title="Submitted per day, last 7 days ({{ m.week_total }} total)"
+       aria-label="Submitted per day, last 7 days: {% for d in m.week %}{{ d.label }} {{ d.n }}{% if not loop.last %}, {% endif %}{% endfor %}">
+    {% for d in m.week %}<div class="d {{ 'today' if d.today }}" title="{{ d.date }}: {{ d.n }}"><div class="col" style="height: {{ [d.pct * 0.26, 2] | max }}px"></div></div>{% endfor %}
   </div>
-  <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
-    <div class="text-xs uppercase tracking-wide text-slate-500">Auto-Applied</div>
-    <div class="text-3xl font-bold text-emerald-600">{{ s.applied }}</div>
-    <div class="text-xs text-slate-400">{{ s.dry }} dry-run ready · {{ s.manual }} applied by you</div>
-  </div>
-  <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-amber-300">
-    <div class="text-xs uppercase tracking-wide text-amber-700">Needs Me</div>
-    <div class="text-3xl font-bold text-amber-600">{{ s.needs }}</div>
+  <div class="today-side">
+    {% if mode == 'dry' and m.ready %}
+      <button type="button" class="hint" onclick="goTab('applied')" title="Filled in dry runs — they submit on the next Live run">
+        <b class="num">{{ m.ready }}</b> ready · switch to Live to submit</button>
+    {% endif %}
+    {% set last_line = ((tail or '').strip().splitlines() or [''])[-1] %}
+    <details class="lastrun" id="lastrun">
+      <summary title="Show the run log">{% if running %}<span class="pulse"></span> Running · <span class="lastline">{{ last_line[9:80] }}</span>{% else %}Last run{% if auto.last_start %} {{ auto.last_start[11:16] }}{% endif %}{% endif %} ▾</summary>
+      <pre>{{ tail or "No runs yet." }}</pre>
+    </details>
   </div>
 </div>
-<details class="mt-4 rounded-lg bg-slate-900 text-slate-100 text-xs" {% if running %}open{% endif %}>
-  <summary class="cursor-pointer px-3 py-2 font-medium">
-    {% if running %}<span class="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse mr-1"></span>Pipeline running…{% else %}Last run log{% endif %}
-  </summary>
-  <pre class="px-3 pb-3 overflow-x-auto whitespace-pre-wrap">{{ tail or "No runs yet." }}</pre>
-</details>
+{# keep tab counts fresh without reloading the tab bar #}
+{% for key, n in m.tabs.items() %}<span class="n num" id="cnt-{{ key }}" hx-swap-oob="true">{{ n }}</span>{% endfor %}
