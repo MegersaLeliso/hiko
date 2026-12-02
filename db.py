@@ -81,6 +81,44 @@ def connect():
 # What happened after an application was submitted (email_tracker.py reads Gmail; you can also set it by hand)
 OUTCOMES = ("waiting", "assessment", "interview", "rejected")
 OUTCOME_COLUMNS = {"outcome": "TEXT DEFAULT 'waiting'", "outcome_note": "TEXT", "outcome_updated_at": "TEXT"}
+# tailored résumés (tailor.py / resume_render.py): latest file + role tags per job; resume_mode 'master' = never tailor this job
+RESUME_COLUMNS = {"resume_path": "TEXT", "role_tags": "TEXT", "resume_mode": "TEXT DEFAULT 'auto'"}
+# discovery source attribution (intern_list | simplify_summer2027); rank_score orders Simplify jobs for JD reading
+SOURCE_COLUMNS = {"source": "TEXT DEFAULT 'intern_list'", "source_ref": "TEXT", "source_meta": "TEXT", "rank_score": "REAL"}
+SOURCE_RUNS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS source_runs (          -- one row per fetch of an external listing source
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    source      TEXT NOT NULL,
+    fetched_at  TEXT NOT NULL,
+    fetch       TEXT,                             -- fetched | not_modified | cache | error
+    etag        TEXT,
+    listings    INTEGER, candidates INTEGER, inserted INTEGER, prefiltered INTEGER, duplicates INTEGER,
+    note        TEXT
+);
+"""
+RESUME_SCHEMA = """
+CREATE TABLE IF NOT EXISTS resume_versions (     -- one row per generated (or failed) tailored résumé
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id           INTEGER NOT NULL,
+    created_at       TEXT NOT NULL,
+    mode             TEXT,                        -- shadow | on | manual
+    ok               INTEGER NOT NULL,            -- 1 = built and verified
+    pdf_path         TEXT,
+    docx_path        TEXT,
+    sha256           TEXT,
+    role_tags        TEXT,                        -- JSON list
+    matched_skills   TEXT,                        -- JSON list
+    selected         TEXT,                        -- JSON: project/experience/leadership ids in order, coursework, trims
+    missing_required TEXT,                        -- JSON list
+    missing_preferred TEXT,                       -- JSON list
+    escalate         TEXT,                        -- Needs Me reason from the plan ('' = none)
+    verify_notes     TEXT,
+    uploaded         INTEGER DEFAULT 0,           -- 1 = this file was attached in an application
+    upload_verified  INTEGER,                     -- 1 = the site showed this exact file / parsed our name+email
+    upload_note      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_resume_versions_job ON resume_versions(job_id);
+"""
 EMAIL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS email_outcomes (      -- one row per Gmail thread already classified (never re-read)
     msg_key      TEXT PRIMARY KEY,
@@ -97,8 +135,10 @@ def init_db():
     with connect() as c:
         c.executescript(SCHEMA)
         c.executescript(EMAIL_SCHEMA)
+        c.executescript(RESUME_SCHEMA)
+        c.executescript(SOURCE_RUNS_SCHEMA)
         have = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
-        for col, decl in OUTCOME_COLUMNS.items():
+        for col, decl in {**OUTCOME_COLUMNS, **RESUME_COLUMNS, **SOURCE_COLUMNS}.items():
             if col not in have:
                 c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
         c.execute("UPDATE jobs SET outcome='waiting' WHERE outcome IS NULL OR outcome NOT IN "

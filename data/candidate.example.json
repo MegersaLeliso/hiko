@@ -1,0 +1,172 @@
+{
+  "_about": "Copy to data/candidate.json and replace every example value with your own VERIFIED facts. Tailoring only selects and reorders what is here; it never writes new claims. Every skill must cite evidence (ids of projects / coursework / roles). Bullets with \"approved\": false are never used.",
+  "contact": {
+    "name": "Alex Example",
+    "email": "your-email@example.com",
+    "phone": "+1 (555) 010-0000",
+    "show_phone": true,
+    "location": "Example City, ST",
+    "links": [
+      {
+        "label": "GitHub",
+        "url": "https://github.com/REPLACE_ME"
+      }
+    ]
+  },
+  "education": {
+    "school": "Example College",
+    "location": "Example City, ST",
+    "degree": "Bachelor of Arts, Computer Science",
+    "graduation": "Expected May 2030",
+    "sat": "",
+    "show_sat": false,
+    "coursework": [
+      {
+        "id": "intro_cs",
+        "name": "Introduction to Computer Science (Python)",
+        "status": "current",
+        "term": "Fall 2026",
+        "tags": [
+          "python",
+          "software"
+        ]
+      },
+      {
+        "id": "dsa",
+        "name": "Data Structures & Algorithms",
+        "status": "planned",
+        "term": "Spring 2027",
+        "tags": [
+          "algorithms",
+          "software"
+        ]
+      }
+    ]
+  },
+  "eligibility": {
+    "_note": "Visa / work authorization lives only in profile.json and is never printed on a résumé.",
+    "print_on_resume": false
+  },
+  "skills": [
+    {
+      "name": "Python",
+      "category": "Programming Languages",
+      "evidence": [
+        "intro_cs",
+        "todo_app"
+      ]
+    },
+    {
+      "name": "JavaScript",
+      "category": "Programming Languages",
+      "evidence": [
+        "todo_app"
+      ]
+    },
+    {
+      "name": "HTML",
+      "category": "Programming Languages",
+      "evidence": [
+        "todo_app"
+      ]
+    },
+    {
+      "name": "CSS",
+      "category": "Programming Languages",
+      "evidence": [
+        "todo_app"
+      ]
+    },
+    {
+      "name": "Node.js",
+      "category": "Frameworks & Libraries",
+      "evidence": [
+        "todo_app"
+      ]
+    },
+    {
+      "name": "Git",
+      "category": "Tools & Technologies",
+      "evidence": [
+        "todo_app"
+      ]
+    },
+    {
+      "name": "API Integration",
+      "category": "Core Concepts",
+      "evidence": [
+        "todo_app"
+      ]
+    }
+  ],
+  "spoken_languages": [
+    "English"
+  ],
+  "projects": [
+    {
+      "id": "todo_app",
+      "name": "Example To-Do App",
+      "dates": "June 2026 - Present",
+      "url": "https://github.com/REPLACE_ME/your-project",
+      "tech": [
+        "JavaScript",
+        "Node.js",
+        "HTML",
+        "CSS",
+        "API Integration"
+      ],
+      "tags": [
+        "full-stack",
+        "web",
+        "backend"
+      ],
+      "bullets": [
+        {
+          "text": "Built a to-do web app with a Node.js backend and a JavaScript frontend.",
+          "tags": [
+            "full-stack",
+            "web"
+          ],
+          "approved": true
+        },
+        {
+          "text": "Integrated a public REST API to sync tasks with a calendar.",
+          "tags": [
+            "api",
+            "backend"
+          ],
+          "approved": true
+        },
+        {
+          "text": "Example of a proposed bullet that is not used until approved.",
+          "tags": [
+            "web"
+          ],
+          "approved": false
+        }
+      ]
+    }
+  ],
+  "experience": [],
+  "leadership": [
+    {
+      "id": "club",
+      "org": "Example Coding Club",
+      "location": "Example College",
+      "title": "Member",
+      "dates": "September 2026 - Present",
+      "tags": [
+        "leadership"
+      ],
+      "bullets": [
+        {
+          "text": "Organized weekly coding workshops for 20+ students.",
+          "tags": [
+            "leadership"
+          ],
+          "approved": true
+        }
+      ]
+    }
+  ]
+}

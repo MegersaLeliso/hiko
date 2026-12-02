@@ -15,7 +15,7 @@
 <div class="mb-3 flex flex-wrap items-center gap-2">
   {% for key, label, n in pills %}
   {% set on = (outcome or '') == key %}
-  <button hx-get="/partials/tab/applied?outcome={{ key }}" hx-target="#tab-body" hx-include="#search"
+  <button hx-get="/partials/tab/applied?outcome={{ key }}" hx-target="#tab-body" hx-include="#search,#source"
           class="rounded-full px-3 py-1 text-sm font-medium ring-1
           {% if key == 'interview' %}{{ 'bg-emerald-600 text-white ring-emerald-600' if on else 'bg-amber-50 text-emerald-800 ring-amber-300 hover:bg-amber-100' }}
           {% elif on %}bg-slate-800 text-white ring-slate-800{% else %}bg-white text-slate-600 ring-slate-300 hover:bg-slate-100{% endif %}">
@@ -44,9 +44,11 @@
   {% for j in jobs %}
     <tr class="align-top hover:bg-slate-50">
       <td class="px-3 py-2 w-1/3">
-        <div class="font-semibold">{{ j.company }}</div>
+        <div class="font-semibold">{{ j.company }}{% if j.source == 'simplify_summer2027' %}
+          <span class="ml-1 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700" title="Found on SimplifyJobs/Summer2027-Internships{% if j.rank_score is not none %} · rank {{ j.rank_score }}{% endif %}">Simplify</span>{% endif %}</div>
         <a class="text-indigo-700 hover:underline" target="_blank" href="{{ j.apply_url or j.source_url }}">{{ j.title }}</a>
         <div class="text-xs text-slate-400">{{ j.location }}{% if j.graduate_time %} · grad: {{ j.graduate_time }}{% endif %}</div>
+        {% if tab in ('needs', 'applied') %}{% include "_resume.html" %}{% endif %}
       </td>
       <td class="px-3 py-2 whitespace-nowrap text-slate-500">{{ j.posted_date }}</td>
       {% if tab == 'needs' %}

@@ -293,9 +293,27 @@ def check_grad_tag(graduate_time: str | None, text: str = "") -> str | None:
     return f"Graduation tag is only for {'/'.join(sorted({str(y) for y in years}))} graduates (you graduate 2030): “grad: {tag}”"
 
 
+def _rerank(job: dict, text: str) -> float | None:
+    """Simplify jobs: after the JD is known, add the tailoring match (and penalize hard-requirement escalations)."""
+    if job.get("source") != "simplify_summer2027":
+        return None
+    try:
+        import tailor
+        plan = tailor.plan_for({**job, "jd_text": text})
+        return round((job.get("rank_score") or 0) + min(plan.score, 10) / 2 - (3 if plan.escalate else 0), 2)
+    except Exception:
+        return job.get("rank_score")
+
+
 async def run_filter(ctx, log=print):
-    jobs = db.jobs_with_status("RESOLVED")
-    log(f"[filter] {len(jobs)} resolved jobs to check")
+    from config import SIMPLIFY_FILTER_LIMIT
+    resolved = db.jobs_with_status("RESOLVED")
+    other = [j for j in resolved if j.get("source") != "simplify_summer2027"]
+    simp = sorted([j for j in resolved if j.get("source") == "simplify_summer2027"],
+                  key=lambda j: -(j.get("rank_score") or 0))
+    jobs = other + simp[:SIMPLIFY_FILTER_LIMIT]          # highest-ranked Simplify roles first, capped per run
+    log(f"[filter] {len(jobs)} resolved jobs to check" + (f" ({len(simp)} from Simplify; reading the top "
+                                                         f"{min(len(simp), SIMPLIFY_FILTER_LIMIT)})" if simp else ""))
     page = await ctx.new_page()
     for job in jobs:
         try:
@@ -318,7 +336,8 @@ async def run_filter(ctx, log=print):
             db.update_job(job["id"], status="FILTERED_OUT", filter_reason=reason, jd_text=text[:50_000])
             log(f"[filter] OUT  {job['company']} – {job['title']}: {reason[:90]}")
         else:
-            db.update_job(job["id"], status="ELIGIBLE", jd_text=text[:50_000])
+            rr = _rerank(job, text)
+            db.update_job(job["id"], status="ELIGIBLE", jd_text=text[:50_000], **({"rank_score": rr} if rr is not None else {}))
             log(f"[filter] OK   {job['company']} – {job['title']}")
     await page.close()
 

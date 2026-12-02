@@ -37,7 +37,15 @@ async def main(a):
     db.init_db()
     log(f"=== pipeline start ({'LIVE' if a.live else 'DRY-RUN'}) ===")
     if not a.skip_scout:
-        await asyncio.to_thread(scout, log)
+        from config import SOURCES
+        if SOURCES.get("intern_list", True):
+            await asyncio.to_thread(scout, log)
+        if SOURCES.get("simplify_summer2027"):
+            import simplify_source
+            try:
+                await asyncio.to_thread(simplify_source.scout, False, log)
+            except Exception as e:
+                log(f"[simplify] skipped this run: {type(e).__name__}: {str(e)[:160]}")
     async with async_playwright() as pw:
         ctx = await open_context(pw, headless=HEADLESS_RESOLVE)
         await resolve_urls(ctx, log, limit=a.resolve_limit)

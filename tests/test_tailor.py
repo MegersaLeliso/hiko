@@ -1,0 +1,89 @@
+"""Tailoring edge cases: never invent skills, OR-lists, hard requirements, determinism, truth check.
+Uses data/profile.example-style fixture data, never the real candidate file."""
+import copy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import json  # noqa: E402
+import tailor  # noqa: E402
+from resume_render import truth_check, build_html, BAD_CHARS_RX  # noqa: E402
+
+CAND = json.loads((Path(__file__).resolve().parents[1] / "data" / "candidate.example.json").read_text())
+
+
+def job(jd, title="Software Engineering Intern"):
+    return {"id": 1, "title": title, "jd_text": jd, "qualifications": ""}
+
+
+BASE = ("About the role: you will build web features with a friendly team of engineers and designers. "
+        "You will ship code to production, join design reviews, and learn how a modern product team works day to day.\n"
+        "Responsibilities: write code, review code, test features, document what you build, and present a final project.\n"
+        "Requirements:\n")
+
+
+def check(name, cond):
+    print(("ok   " if cond else "FAIL ") + name)
+    return cond
+
+
+def main():
+    ok = True
+    tailor.validate_candidate(CAND)
+
+    p = tailor.plan_for(job(BASE + "Experience with Python, Java, or C++.\nPreferred:\nFamiliarity with React."), CAND)
+    ok &= check("OR-list with a known skill is not a gap", "C++" not in p.missing_required)
+    ok &= check("preferred gap is logged, not required", "React" in p.missing_preferred and not p.missing_required)
+    ok &= check("no escalation for a normal posting", p.escalate == "")
+    ok &= check("matched only real skills", set(p.matched_skills) <= {s["name"] for s in CAND["skills"]})
+
+    p = tailor.plan_for(job(BASE + "Must have strong C++ and Rust skills.\nWe value teamwork and skills."), CAND)
+    ok &= check("missing required C++ detected", "C++" in p.missing_required)
+    ok &= check("hard 'must have' gap escalates", p.escalate.startswith("Hard requirement"))
+
+    p = tailor.plan_for(job(BASE + "3+ years of professional software development experience.\nskills: Java"), CAND)
+    ok &= check("years-of-experience requirement escalates", bool(p.hard_blockers))
+
+    p = tailor.plan_for(job("Cookie Policy Acknowledge Log in Email Continue " * 20), CAND)
+    ok &= check("junk job description escalates", "No usable job description" in p.escalate)
+
+    jd = BASE + "Proficiency in JavaScript and Node.js. Experience with REST APIs. Skills: HTML, CSS."
+    a, b = tailor.plan_for(job(jd), CAND), tailor.plan_for(job(jd), CAND)
+    ok &= check("deterministic", a.to_json() == b.to_json())
+    shown = [s for v in a.skills_by_category.values() for s in v]
+    ok &= check("never shows a skill outside the canonical file", set(shown) <= {s["name"] for s in CAND["skills"]})
+    ok &= check("truth check passes on a real plan", truth_check(a, CAND) == [])
+
+    evil = copy.deepcopy(a)
+    evil.skills_by_category["Programming Languages"].append("Rust")
+    evil.projects[0]["bullets"].append("Led a team of 40 engineers at Google.")
+    probs = truth_check(evil, CAND)
+    ok &= check("truth check catches an invented skill", any("Rust" in x for x in probs))
+    ok &= check("truth check catches an invented bullet", any("Google" in x for x in probs))
+
+    unapproved = {b["text"] for x in CAND["projects"] for b in x["bullets"] if not b.get("approved")}
+    ok &= check("unapproved bullets never selected", not any(b in unapproved for x in a.projects for b in x["bullets"]))
+    ok &= check("planned courses kept separate", all(c["status"] == "planned" for c in CAND["education"]["coursework"]
+                                                     if c["name"] in a.coursework_planned))
+    ok &= check("HTML has no hidden characters", not BAD_CHARS_RX.search(build_html(a, CAND)))
+
+    from resume_render import _trim_once
+    t = copy.deepcopy(a)
+    t.leadership = [{"id": "x", "org": "Org", "bullets": ["Grew membership by 40%.", "Helped plan meetings."]}]
+    t.section_order = ["education", "skills", "projects", "experience", "leadership"]
+    _trim_once(t)
+    ok &= check("trimming keeps the bullet with a metric", t.leadership[0]["bullets"] == ["Grew membership by 40%."])
+
+    bad = copy.deepcopy(CAND)
+    bad["skills"].append({"name": "Python", "category": "Programming Languages", "evidence": ["nope"]})
+    try:
+        tailor.validate_candidate(bad)
+        ok &= check("skill without evidence is rejected", False)
+    except ValueError:
+        ok &= check("skill without evidence is rejected", True)
+    print("ok" if ok else "FAILED")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

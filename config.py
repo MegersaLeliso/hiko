@@ -6,6 +6,14 @@ DATA_DIR = ROOT / "data"
 DB_PATH = DATA_DIR / "jobs.db"
 PROFILE_PATH = DATA_DIR / "profile.json"
 RESUME_PATH = ROOT / "resumes" / "master_resume.pdf"
+CANDIDATE_PATH = DATA_DIR / "candidate.json"          # verified skills / projects / coursework (tailoring source of truth)
+GENERATED_RESUME_DIR = ROOT / "resumes" / "generated"   # one folder per job: <id>/<Name>_Resume.pdf (+ .docx)
+# Per-application résumé tailoring:
+#   "off"    = always upload the master résumé (no tailoring)
+#   "shadow" = build + verify + record a tailored résumé for every job, but still upload the master (review mode)
+#   "on"     = upload the tailored résumé; if it cannot be built/verified or the upload is not confirmed -> Needs Me
+TAILOR_MODE = "on"
+TAILOR_MIN_SCORE = 1.0       # below this (and no matched skill) the fit is "ambiguous" -> Needs Me when TAILOR_MODE = "on"
 LOG_DIR = ROOT / "logs"
 SCREENSHOT_DIR = LOG_DIR / "screenshots"
 BROWSER_PROFILE_DIR = ROOT / "browser_session"  # persistent Chrome profile (jobright / Google / LinkedIn logins live here)
@@ -28,6 +36,19 @@ FRESHMAN_ONLY_CATEGORIES = {
 FRESHMAN_TITLE_RX = r"(?i:freshm[ae]n|first[- ]year|underclass\w*|1st[- ]year|sophomore)|\bSTEP\b|\bExplore\b"
 # Qualification text phrases that count as explicitly targeting freshmen.
 FRESHMAN_TEXT_RX = r"(?i)freshm[ae]n|underclass\w*|first[- ]year (undergrad\w*|students?|college)"
+
+# --- Extra discovery sources ------------------------------------------------
+# SimplifyJobs/Summer2027-Internships (public GitHub list). Listings link straight to the employer, so they enter as
+# RESOLVED and go through the normal JD filter -> tailoring -> applier -> Needs Me pipeline.
+SOURCES = {"intern_list": True, "simplify_summer2027": False}   # Simplify on after reviewing the --dry-run
+SIMPLIFY_LISTINGS_URL = "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json"
+SIMPLIFY_CACHE = DATA_DIR / "cache" / "simplify_listings.json"      # git-ignored (data/*)
+SIMPLIFY_DAYS_WINDOW = 30            # only listings posted within this many days
+SIMPLIFY_TERM = "Summer 2027"        # listings with term "N/A" are kept; the JD filter decides the season
+SIMPLIFY_CATEGORIES = {"Software", "Software Engineering", "AI/ML/Data", "Data Science, AI & Machine Learning"}
+# add any of: "Hardware", "Product", "Product Management", "Quant", "Quantitative Finance"
+SIMPLIFY_ALLOW_ADVANCED = False      # True = keep 🎓 advanced-degree-only roles
+SIMPLIFY_FILTER_LIMIT = 60           # Simplify jobs whose JD is read per run (highest rank first)
 
 # --- Volume / pacing --------------------------------------------------------
 DAYS_WINDOW = 14             # only ingest listings posted within this many days

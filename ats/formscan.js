@@ -250,13 +250,37 @@
       }
       field.near = near;
     } else if (kind === "combobox") {
-      const sc = el.closest("[class*='container'], .select-shell, .select");
-      const single = sc && sc.querySelector("[class*='single-value'], [class*='singleValue']");
+      // the shown value of THIS select: nearest single-value walking up from the input (react-select keeps it 1-3
+      // levels up); never another widget's value (Paylocity wraps Country and Address Line 1 in one container)
+      const SV = "[class*='single-value'], [class*='singleValue']";
+      let single = null;
+      for (let n = el.parentElement, i = 0; n && i < 4 && !single; n = n.parentElement, i++) {
+        if (n.querySelectorAll("input:not([type=hidden])").length > 1) break;
+        single = n.querySelector(SV);
+      }
+      if (!single) {
+        const sc = el.closest("[class*='container'], .select-shell, .select");
+        if (sc && sc.querySelectorAll("input:not([type=hidden])").length === 1) single = sc.querySelector(SV);
+      }
       field.value = clean(single ? single.innerText : el.value);
+      if (/^(select|choose|please select|--)\b/i.test(field.value)) field.value = "";
     } else {
       field.value = el.value || "";
     }
     out.push(field);
+  });
+
+  // react-widgets dropdowns (Paylocity): <div role=combobox class="rw-dropdownlist" data-for="School Type">--</div>
+  deepAll(document, "div[role=combobox].rw-dropdownlist, div[role=combobox][aria-owns]:not(:has(input))").forEach((el) => {
+    if (!visible(el) || el.getAttribute("aria-disabled") === "true") return;
+    let raw = el.getAttribute("data-for") || labelFor(el) || precedingText(el);
+    const ff = el.closest("[class*='form-group'], [class*='field'], fieldset");
+    const q = ff && ff.querySelector("label, legend");
+    if (q && clean(q.innerText).length > clean(raw).length) raw = clean(q.innerText);
+    const shown = clean((el.querySelector(".rw-input, [class*='value']") || el).innerText);
+    out.push({ bid: tag(el), kind: "combobox", inputType: "listbutton", label: stripMarks(raw),
+               required: isRequired(el, raw) || /\(required\)|\brequired\b/i.test(raw) || el.getAttribute("aria-required") === "true",
+               options: [], value: /^(select|choose|--|please select|-+)\b|^-*$/i.test(shown) ? "" : shown });
   });
 
   // Workday-style dropdowns: <button aria-haspopup="listbox">Select One</button>
