@@ -78,7 +78,15 @@ def clean_url(u: str) -> str:
     p = urlsplit((u or "").strip())
     q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
          if not (k.lower().startswith("utm_") or (k.lower() in ("ref", "source") and v.lower() == "simplify"))]
-    return urlunsplit((p.scheme, p.netloc, p.path, urlencode(q), ""))
+    path = p.path
+    # Simplify often links Lever/Ashby straight to the application FORM; the job description lives on the posting page
+    # (the filter must read the JD; the applier clicks "Apply" from there as it does for other sources)
+    if re.search(r"(^|\.)lever\.co$", p.netloc, re.I):
+        path = re.sub(r"/apply/?$", "", path)
+    if re.search(r"(^|\.)ashbyhq\.com$", p.netloc, re.I):
+        path = re.sub(r"/application/?$", "", path)
+        q = [(k, v) for k, v in q if k.lower() != "embed"]
+    return urlunsplit((p.scheme, p.netloc, path, urlencode(q), ""))
 
 
 def url_key(u: str) -> str:

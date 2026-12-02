@@ -210,7 +210,8 @@ def plan_for(job: dict, cand: dict | None = None) -> Plan:
         w[r] = w.get(r, 0) + (2.0 - i * 0.4)
     w.setdefault("software", 0.5)
 
-    matched = sorted(hits_all, key=lambda s: (-(hits_req.get(s, 0) * 3 + hits_all[s]), list(have).index(s) if s in have else 99))
+    order = [x["name"] for x in cand["skills"]]          # stable tie-break: candidate.json order (a set's order is hash-random)
+    matched = sorted(hits_all, key=lambda s: (-(hits_req.get(s, 0) * 3 + hits_all[s]), order.index(s) if s in order else 99, s))
     matched = [s for s in matched if s in have]
 
     # skills: keep ALL verified skills (short lines) but put matched ones first within each category

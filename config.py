@@ -40,7 +40,7 @@ FRESHMAN_TEXT_RX = r"(?i)freshm[ae]n|underclass\w*|first[- ]year (undergrad\w*|s
 # --- Extra discovery sources ------------------------------------------------
 # SimplifyJobs/Summer2027-Internships (public GitHub list). Listings link straight to the employer, so they enter as
 # RESOLVED and go through the normal JD filter -> tailoring -> applier -> Needs Me pipeline.
-SOURCES = {"intern_list": True, "simplify_summer2027": False}   # Simplify on after reviewing the --dry-run
+SOURCES = {"intern_list": True, "simplify_summer2027": True}
 SIMPLIFY_LISTINGS_URL = "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json"
 SIMPLIFY_CACHE = DATA_DIR / "cache" / "simplify_listings.json"      # git-ignored (data/*)
 SIMPLIFY_DAYS_WINDOW = 30            # only listings posted within this many days

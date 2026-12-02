@@ -29,7 +29,7 @@ from playwright.async_api import Page, async_playwright
 
 import db
 from answers import load_profile
-from ats.core import Blocked, NeedsVisible, confirm_submission, fill_form, hard_blockers, scan  # noqa: F401 (re-exported)
+from ats.core import CONFIRM_RX, Blocked, NeedsVisible, confirm_submission, fill_form, hard_blockers, scan  # noqa: F401 (re-exported)
 from browser import open_context
 
 JOB_TIMEOUT_S = 480    # one job may never stall a batch (a hung dry-run once ran for an hour)
@@ -152,7 +152,10 @@ KNOWN_SUBMIT_DIALOGS = [
 async def answer_submit_dialog(target, log: list) -> bool:
     """If a known dialog opened at Submit, answer it. Returns True if one was answered."""
     for _ in range(6):                                   # it animates in after the click
-        modal = await target.evaluate(OPEN_DIALOG_JS)
+        try:
+            modal = await target.evaluate(OPEN_DIALOG_JS)
+        except Exception:
+            return False                                 # navigated away (confirmation page) — nothing to answer
         if modal:
             break
         await target.wait_for_timeout(500)
@@ -177,11 +180,15 @@ async def click_submit(target, submit, log: list):
     Never force-clicks through an overlay. confirm_submission() still decides whether the job counts as submitted."""
     try:
         await submit.click(timeout=12_000)
-        await answer_submit_dialog(target, log)
-        return
     except Exception as e:
         msg = " ".join(str(e).split())
         log.append(f"note  Submit click #1 failed: {msg[-300:]}")
+    else:
+        try:
+            await answer_submit_dialog(target, log)
+        except Exception as e:      # the page navigated (e.g. to its confirmation) while we looked: the click worked
+            log.append(f"note  page changed after Submit ({type(e).__name__}) — checking for confirmation")
+        return
     diag = {}
     try:
         diag = await submit.evaluate(SUBMIT_DIAG_JS)
@@ -190,7 +197,13 @@ async def click_submit(target, submit, log: list):
         log.append(f"note  Submit button no longer resolvable: {type(e).__name__}")
     if await answer_submit_dialog(target, log):
         return
-    modal = await target.evaluate(OPEN_DIALOG_JS)
+    try:
+        modal = await target.evaluate(OPEN_DIALOG_JS)
+    except Exception:
+        modal = None
+    if modal and CONFIRM_RX.search(modal["text"]):
+        log.append(f"note  Submit already went through: confirmation dialog “{modal['text'][:100]}”")
+        return                                           # confirm_submission() reads the same text and records APPLIED
     if modal:
         # a dialog opened over the form (e.g. UKG "You've made changes to your documents") — never click through it
         log.append(f"note  dialog over Submit: id={modal['id']!r} text=“{modal['text']}” buttons={modal['buttons']}")

@@ -81,6 +81,15 @@ def main():
         ok &= check("skill without evidence is rejected", False)
     except ValueError:
         ok &= check("skill without evidence is rejected", True)
+    # determinism ACROSS processes (Python randomizes str hashes per process, so set order differs between runs)
+    import subprocess as _sp, os as _os
+    _code = ("import sys; sys.path.insert(0, %r); import tailor; c = tailor.load_candidate(); "
+             "j = {'id': 1, 'company': 'X', 'title': 'Software Engineer Intern', 'jd_text': %r}; "
+             "p = tailor.plan_for(j, c); print(p.matched_skills, p.skills_by_category, [x[\"id\"] for x in p.projects])") % (str(Path(__file__).resolve().parents[1]),
+             "Requirements: Python, Java, JavaScript, Git, REST APIs, HTML, CSS. Build web apps and automation. " * 4)
+    _outs = {_sp.run([sys.executable, "-c", _code], capture_output=True, text=True,
+                     env={**_os.environ, "PYTHONHASHSEED": str(seed)}).stdout for seed in (1, 2, 3, 4)}
+    ok &= check("plan identical across processes (hash seeds 1-4)", len(_outs) == 1 and "" not in _outs)
     print("ok" if ok else "FAILED")
     sys.exit(0 if ok else 1)
 
