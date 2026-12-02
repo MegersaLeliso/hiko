@@ -77,8 +77,13 @@ fields.
 **History:** each build is stored in `resume_versions` (mode, sha256, matched skills, missing skills,
 escalation, upload verified) and as `resumes/generated/<job id>/` (PDF, DOCX, `plan.json`).
 
-**Changing a job's résumé:** on the dashboard, each job's résumé "⋯" menu offers PDF/DOCX download, the match
-details, **Regenerate** (rebuild on demand), and **Use master / Use tailored** (an explicit per-job override).
+**Fallbacks are explicit, never automatic:**
+* **Use master:** a per-job choice that uploads `resumes/master_resume.pdf` instead (or set `TAILOR_MODE = "off"` for all jobs).
+* **Regenerate:** rebuilds and re-verifies the tailored files on demand, for example after you edit `candidate.json`; then press Retry.
+* **Use tailored:** returns a job to the tailored résumé.
+
+All three, plus PDF/DOCX download and the match details (matched and missing skills, escalation), are in each job's
+résumé "⋯" menu on the dashboard.
 
 ```bash
 .venv/bin/python resume_render.py --job 42 57     # build + verify for specific jobs
@@ -116,7 +121,7 @@ overlaps another bot process.
 (waiting, assessment, interview, rejected); you can also set it by hand.
 
 **Dashboard** (`dashboard.py`, FastAPI + htmx, `templates/`, `static/hiko.css`):
-* **Dark top band:** the Dry-run/Live control (it doubles as the "nothing submits" warning), the next auto-run, Run now, today's progress toward the cap with a small 7-day chart, "N ready · switch to Live" in dry mode, the last-run log, and the **Needs Me** / **Applied** tabs (Filtered out is a text link).
+* **Dark top band:** the all-caps **HIKO** wordmark (tracked bold caps with a small orange diamond mark), the Dry-run/Live control (it doubles as the "nothing submits" warning), the next auto-run, Run now, today's progress toward the cap with a small 7-day chart, "N ready · switch to Live" in dry mode, the last-run log, and the **Needs Me** / **Applied** tabs (Filtered out is a text link).
 * **Light body:** search; Needs Me filter chips (Questions, Sign-in/CAPTCHA, Visa/Auth, Other); rows with a 2-line blocker preview ("more" shows the full text and applier log) and actions **Open ↗**, Retry, ✓ Applied, ⋯ Dismiss; Applied outcome filters, color-coded outcome selectors and Sync email; and an Override button on filtered jobs.
 
 **Guardrails:**

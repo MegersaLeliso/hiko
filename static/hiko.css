@@ -45,8 +45,13 @@ body { background: var(--bg); color: var(--ink); font-family: "Inter", system-ui
           var(--d-bg);
         color: var(--d-ink); border-bottom: 1px solid #000; }
 .band ::selection { background: rgba(255, 122, 26, .4); }
-.wordmark { font-family: "Poppins", system-ui, sans-serif; font-weight: 800; letter-spacing: -.03em; font-size: 1.7rem; line-height: 1; color: #fff; }
-.wordmark .dot { color: var(--orange); }
+/* all-caps wordmark: tracked bold caps, a small orange geometric mark, and an orange underline on the final O */
+.wordmark { display: inline-flex; align-items: center; gap: .55rem; font-family: "Poppins", system-ui, sans-serif; font-weight: 800;
+            font-size: 1.45rem; line-height: 1; letter-spacing: .2em; color: #fff; margin-right: -.2em; }
+.wordmark .mark { flex: none; width: .62em; height: .62em; border: .14em solid var(--orange); border-radius: .12em;
+                  transform: rotate(45deg); box-shadow: inset 0 0 0 .1em var(--d-bg), inset 0 0 0 1em rgba(255, 122, 26, .9); }
+.wordmark .o { position: relative; }
+.wordmark .o::after { content: ""; position: absolute; left: 0; right: .2em; bottom: -.22em; height: .12em; border-radius: 2px; background: var(--orange); }
 .motto { color: var(--d-ink-2); font-size: .74rem; letter-spacing: .16em; text-transform: uppercase; font-weight: 700; }
 .motto b { color: var(--orange); }
 
