@@ -69,7 +69,13 @@ def running() -> bool:
 def stats() -> dict:
     with db.connect() as c:
         rows = dict(c.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
+        have = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
+        src = dict(c.execute("SELECT COALESCE(source,'intern_list'), COUNT(*) FROM jobs GROUP BY 1").fetchall()) \
+            if "source" in have else {"intern_list": sum(rows.values())}
+        src_ok = dict(c.execute("SELECT COALESCE(source,'intern_list'), COUNT(*) FROM jobs WHERE status IN "
+                                "('APPLIED','MANUALLY_APPLIED') GROUP BY 1").fetchall()) if "source" in have else {}
     return {
+        "sources": {k: (v, src_ok.get(k, 0)) for k, v in src.items()},
         "total": sum(rows.values()),
         "filtered": rows.get("FILTERED_OUT", 0),
         "applied": rows.get("APPLIED", 0),
@@ -185,13 +191,21 @@ def outcome_counts() -> dict:
 
 
 @app.get("/partials/tab/{name}", response_class=HTMLResponse)
-def partial_tab(request: Request, name: str, q: str = "", outcome: str = ""):
+def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", source: str = ""):
     title, where, order = TABS[name]
     sql = f"SELECT * FROM jobs WHERE {where}"
     args: list = []
     if q:
         sql += " AND (company LIKE ? OR title LIKE ? OR filter_reason LIKE ? OR blocker_reason LIKE ? OR outcome_note LIKE ?)"
         args = [f"%{q}%"] * 5
+    if source in ("intern_list", "simplify_summer2027"):
+        with db.connect() as c:
+            has_src = any(r[1] == "source" for r in c.execute("PRAGMA table_info(jobs)"))
+        if has_src:
+            sql += " AND COALESCE(source,'intern_list') = ?"
+            args.append(source)
+        elif source != "intern_list":
+            sql += " AND 0"                              # nothing ingested from Simplify yet
     if name == "applied" and outcome in db.OUTCOMES:
         sql += f" AND {SUBMITTED} AND COALESCE(outcome,'waiting') = ?"
         args.append(outcome)
@@ -201,14 +215,16 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = ""):
     with db.connect() as c:
         jobs = [dict(r) for r in c.execute(sql, args)]
     approved = approved_sites()
+    rvs = _latest_resumes([j["id"] for j in jobs]) if name in ("needs", "applied") else {}
     for j in jobs:
+        j["rv"] = rvs.get(j["id"])
         j["site_key"] = site_key(j.get("ats") or "unknown", j.get("apply_url") or "")
         j["site_approved"] = j["site_key"] in approved
         shot = SCREENSHOT_DIR / f"job{j['id']}_dry.png"
         j["shot"] = shot.name if shot.exists() else None
     return templates.TemplateResponse(request, "_table.html", {
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
-        "outcomes": db.OUTCOMES})
+        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode()})
 
 
 @app.post("/jobs/{job_id}/outcome", response_class=HTMLResponse)
@@ -228,6 +244,76 @@ def sync_email():
     if not _start([str(ROOT / "email_tracker.py")], capture_stdout=True, banner="=== sync email status (Gmail) ==="):
         return HTMLResponse('<span class="text-amber-600">A run is using the browser — status syncs automatically when it ends.</span>')
     return HTMLResponse('<span class="text-emerald-600">Checking Gmail in the background… reopen this tab in a minute.</span>')
+
+
+# ------------------------------------------------------------------ tailored résumés
+def _latest_resumes(ids: list[int]) -> dict[int, dict]:
+    if not ids:
+        return {}
+    with db.connect() as c:
+        rows = c.execute(f"SELECT * FROM resume_versions WHERE id IN (SELECT MAX(id) FROM resume_versions WHERE job_id IN "
+                         f"({','.join('?' * len(ids))}) GROUP BY job_id)", ids).fetchall()
+    out = {}
+    for r in rows:
+        r = dict(r)
+        for k in ("role_tags", "matched_skills", "missing_required", "missing_preferred"):
+            try:
+                r[k] = json.loads(r[k] or "[]")
+            except ValueError:
+                r[k] = []
+        out[r["job_id"]] = r
+    return out
+
+
+def _resume_block(request: Request, job_id: int, msg: str = ""):
+    with db.connect() as c:
+        j = dict(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+    j["rv"] = _latest_resumes([job_id]).get(job_id)
+    return templates.TemplateResponse(request, "_resume.html", {"j": j, "msg": msg, "tailor_mode": _tailor_mode()})
+
+
+def _tailor_mode() -> str:
+    from config import TAILOR_MODE
+    return TAILOR_MODE
+
+
+@app.get("/jobs/{job_id}/resume")
+def resume_file(job_id: int, fmt: str = "pdf"):
+    from config import GENERATED_RESUME_DIR
+    rv = _latest_resumes([job_id]).get(job_id)
+    p = rv and (rv["docx_path"] if fmt == "docx" else rv["pdf_path"])
+    if not p:
+        return HTMLResponse("no tailored résumé yet", status_code=404)
+    path = Path(p).resolve()
+    if GENERATED_RESUME_DIR.resolve() not in path.parents or not path.exists():
+        return HTMLResponse("not found", status_code=404)
+    return FileResponse(path, filename=path.name)
+
+
+@app.post("/jobs/{job_id}/resume/regenerate", response_class=HTMLResponse)
+async def resume_regenerate(request: Request, job_id: int):
+    import resume_render, resumes_db, tailor
+    with db.connect() as c:
+        job = dict(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+    plan = None
+    try:
+        cand = tailor.load_candidate()
+        plan = tailor.plan_for(job, cand)
+        r = await resume_render.render(plan, cand, job_id)
+        resumes_db.record(job_id, plan, r, mode="manual")
+        msg = "Regenerated and verified."
+    except Exception as e:
+        resumes_db.record_failure(job_id, plan, f"{type(e).__name__}: {e}", mode="manual")
+        msg = f"Failed: {str(e)[:160]}"
+    return _resume_block(request, job_id, msg)
+
+
+@app.post("/jobs/{job_id}/resume/mode", response_class=HTMLResponse)
+def resume_mode(request: Request, job_id: int, mode: str = Form(...)):
+    if mode not in ("auto", "master"):
+        return HTMLResponse("bad mode", status_code=400)
+    db.update_job(job_id, resume_mode=mode)
+    return _resume_block(request, job_id, "This job will use the master résumé." if mode == "master" else "This job will use a tailored résumé.")
 
 
 @app.get("/screenshots/{name}")

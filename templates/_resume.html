@@ -1,0 +1,42 @@
+{# Tailored résumé summary for one job (tailor.py / resume_render.py). Swapped in place by the buttons below. #}
+<div id="rv-{{ j.id }}" class="mt-1 text-xs text-slate-600">
+  {% set rv = j.rv %}
+  {% set done = j.status in ('APPLIED', 'MANUALLY_APPLIED') %}
+  {% set tm = (tailor_mode or '') | trim %}
+  <span class="font-semibold text-slate-700">Résumé:</span>
+  {% if (j.resume_mode or 'auto') == 'master' %}
+    <span class="rounded bg-slate-100 px-1.5 py-0.5">master (set by you)</span>
+  {% elif rv and rv.ok %}
+    <a href="/jobs/{{ j.id }}/resume" target="_blank" class="text-indigo-700 hover:underline">tailored PDF ↗</a>
+    {% if rv.docx_path %}· <a href="/jobs/{{ j.id }}/resume?fmt=docx" class="text-indigo-700 hover:underline">DOCX</a>{% endif %}
+    {% if rv.mode %}· <span class="text-slate-400">mode: {{ rv.mode }}</span>{% endif %}
+    {% if rv.uploaded %}· {% if rv.upload_verified %}<span class="text-emerald-700">upload verified</span>{% else %}<span class="text-rose-700">upload NOT confirmed</span>{% endif %}{% endif %}
+    {% if rv.role_tags %}<div>tags: {{ rv.role_tags | join(', ') }}</div>{% endif %}
+    {% if rv.matched_skills %}<div>matched: {{ rv.matched_skills | join(', ') }}</div>{% endif %}
+    {% if rv.missing_required %}<div class="text-amber-700">missing required: {{ rv.missing_required | join(', ') }}</div>{% endif %}
+    {% if rv.escalate %}<div class="text-amber-700">⚠ {{ rv.escalate }}</div>{% endif %}
+  {% elif rv %}
+    <span class="text-rose-700">build failed — {{ (rv.verify_notes or '')[:140] }}</span>
+  {% elif done %}
+    <span class="text-slate-400">master résumé (submitted before tailoring)</span>
+  {% else %}
+    <span class="text-slate-400">not built yet{% if tm %} (mode: {{ tm }}){% endif %}</span>
+  {% endif %}
+  {% if done %}
+  <details class="mt-0.5 text-slate-400">
+    <summary class="cursor-pointer select-none hover:text-slate-600">résumé options</summary>
+  {% endif %}
+  <div class="mt-0.5">
+    <button hx-post="/jobs/{{ j.id }}/resume/regenerate" hx-target="#rv-{{ j.id }}" hx-swap="outerHTML"
+            class="rounded border border-slate-300 px-1.5 py-0.5 hover:bg-slate-100">Regenerate</button>
+    {% if (j.resume_mode or 'auto') == 'master' %}
+      <button hx-post="/jobs/{{ j.id }}/resume/mode" hx-vals='{"mode": "auto"}' hx-target="#rv-{{ j.id }}" hx-swap="outerHTML"
+              class="rounded border border-slate-300 px-1.5 py-0.5 hover:bg-slate-100">Use tailored</button>
+    {% else %}
+      <button hx-post="/jobs/{{ j.id }}/resume/mode" hx-vals='{"mode": "master"}' hx-target="#rv-{{ j.id }}" hx-swap="outerHTML"
+              title="Always upload the master résumé for this job" class="rounded border border-slate-300 px-1.5 py-0.5 hover:bg-slate-100">Use master</button>
+    {% endif %}
+    {% if msg %}<span class="ml-1 text-slate-500">{{ msg }}</span>{% endif %}
+  </div>
+  {% if done %}</details>{% endif %}
+</div>

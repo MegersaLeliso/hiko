@@ -34,7 +34,7 @@ from browser import open_context
 
 JOB_TIMEOUT_S = 480    # one job may never stall a batch (a hung dry-run once ran for an hour)
 from ats import captcha, landing, wizard
-from config import (APPLY_HEADLESS, APPROVED_SITES_PATH, DAILY_LIVE_CAP, DRY_RUN_PAUSE_SECONDS, LIVE_APPROVED_DEFAULT,
+from config import (TAILOR_MODE, APPLY_HEADLESS, APPROVED_SITES_PATH, DAILY_LIVE_CAP, DRY_RUN_PAUSE_SECONDS, LIVE_APPROVED_DEFAULT,
                     MAX_APPLY_PER_RUN, RESUME_PATH, SCREENSHOT_DIR, SKIP_SITES, VISIBLE_ONLY_SITES, VISIBLE_PASS,
                     VISIBLE_PASS_DELAY_S)
 
@@ -124,6 +124,91 @@ async def open_form(page: Page, url: str, ats: str) -> str:
     return ats
 
 
+SUBMIT_DIAG_JS = """e => { const r = e.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const top = document.elementFromPoint(x, y);
+    return {disabled: !!e.disabled || e.getAttribute('aria-disabled') === 'true', box: [Math.round(x), Math.round(y)],
+            covered_by: top && top !== e && !e.contains(top) ? (top.tagName + '.' + (top.className || '') + ' ' +
+            (top.innerText || '').slice(0, 40)).trim() : ''}; }"""
+
+
+OPEN_DIALOG_JS = """() => { const vis = e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+      return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+    const d = [...document.querySelectorAll('[role=dialog], [aria-modal=true], .modal.in, .modal.show')].filter(vis)
+              .filter(e => (e.innerText || '').trim().length > 0)[0];
+    if (!d) return null;
+    return {id: d.id || '', text: (d.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 400),
+            buttons: [...d.querySelectorAll('button, a.btn, input[type=button], input[type=submit]')].filter(vis)
+                     .map(b => (b.innerText || b.value || b.getAttribute('aria-label') || '').trim()).filter(Boolean)}; }"""
+
+
+# dialogs that legitimately open at Submit, and the answer that keeps the application as filled
+KNOWN_SUBMIT_DIALOGS = [
+    # UKG: "You've made changes to your documents. Would you like to save these changes to your presence? Yes No"
+    # Yes = keep the newly attached (tailored) résumé; No could fall back to the profile's older document.
+    (re.compile(r"made changes to your documents.*save these changes to your presence", re.I), re.compile(r"^\s*yes\s*$", re.I)),
+]
+
+
+async def answer_submit_dialog(target, log: list) -> bool:
+    """If a known dialog opened at Submit, answer it. Returns True if one was answered."""
+    for _ in range(6):                                   # it animates in after the click
+        modal = await target.evaluate(OPEN_DIALOG_JS)
+        if modal:
+            break
+        await target.wait_for_timeout(500)
+    else:
+        return False
+    for text_rx, btn_rx in KNOWN_SUBMIT_DIALOGS:
+        if text_rx.search(modal["text"]):
+            dlg = target.locator("[role=dialog]:visible, [aria-modal=true]:visible, .modal.in:visible, .modal.show:visible").first
+            btn = dlg.get_by_role("button", name=btn_rx)
+            if not await btn.count():
+                btn = dlg.locator("button, a.btn").filter(has_text=btn_rx)
+            await btn.first.click(timeout=8_000)
+            log.append(f"note  answered Submit dialog “{modal['text'][:90]}” -> {btn_rx.pattern}")
+            await target.wait_for_timeout(2_500)
+            return True
+    return False
+
+
+async def click_submit(target, submit, log: list):
+    """Click the final Submit robustly and record WHY a click fails (Playwright's full call log, overlay, disabled).
+    1) normal click (+ answer a known Submit dialog)  2) re-find the button (the page may have re-rendered it) and click.
+    Never force-clicks through an overlay. confirm_submission() still decides whether the job counts as submitted."""
+    try:
+        await submit.click(timeout=12_000)
+        await answer_submit_dialog(target, log)
+        return
+    except Exception as e:
+        msg = " ".join(str(e).split())
+        log.append(f"note  Submit click #1 failed: {msg[-300:]}")
+    diag = {}
+    try:
+        diag = await submit.evaluate(SUBMIT_DIAG_JS)
+        log.append(f"note  Submit state: {diag} (matches: {await submit.count()})")
+    except Exception as e:
+        log.append(f"note  Submit button no longer resolvable: {type(e).__name__}")
+    if await answer_submit_dialog(target, log):
+        return
+    modal = await target.evaluate(OPEN_DIALOG_JS)
+    if modal:
+        # a dialog opened over the form (e.g. UKG "You've made changes to your documents") — never click through it
+        log.append(f"note  dialog over Submit: id={modal['id']!r} text=“{modal['text']}” buttons={modal['buttons']}")
+        raise Blocked(f"A dialog opened at Submit (“{modal['text'][:120]}”, buttons: {', '.join(modal['buttons'])}) — "
+                      "not clicking through it; finish manually")
+    fresh = await wizard._visible_button(target, wizard.SUBMIT_RX)
+    if fresh:
+        try:
+            await fresh.scroll_into_view_if_needed(timeout=5_000)
+            await fresh.click(timeout=12_000)
+            log.append("note  Submit clicked after re-finding the button")
+            return
+        except Exception as e:
+            log.append(f"note  Submit click #2 failed: {' '.join(str(e).split())[-300:]}")
+        submit = fresh
+    raise Blocked("Could not click the final Submit button (details in the run log) — check the form and submit manually")
+
+
 async def find_submit(page: Page, ats: str):
     for sel in SUBMIT_SELECTORS.get(ats, []):
         loc = page.locator(sel)
@@ -156,15 +241,65 @@ async def _single_page(page, url, ats, profile, log):
     return page, page, submit, ats
 
 
+async def prepare_resume(job: dict, profile: dict, log: list) -> int | None:
+    """Per-application résumé (TAILOR_MODE): build + verify + record a tailored PDF.
+    shadow: record it, keep uploading the master.  on: upload it; any failure / escalation -> Needs Me (no fallback)."""
+    import resume_render, resumes_db, tailor
+    mode = TAILOR_MODE
+    if (job.get("resume_mode") or "auto") == "master":
+        log.append("resume master résumé (per-job setting on the dashboard)")
+        return None
+    if mode == "off":
+        return None
+    plan = None
+    try:
+        cand = tailor.load_candidate()
+        plan = tailor.plan_for(job, cand)
+        r = await resume_render.render(plan, cand, job["id"])
+    except (resume_render.RenderError, ValueError, OSError) as e:
+        vid = resumes_db.record_failure(job["id"], plan, f"{type(e).__name__}: {e}", mode)
+        log.append(f"resume tailored résumé FAILED ({mode}): {e}")
+        if mode == "on":
+            raise Blocked(f"Tailored résumé could not be built/verified: {str(e)[:200]}")
+        return None
+    vid = resumes_db.record(job["id"], plan, r, mode)
+    log.append(f"resume tailored ({mode}): tags {', '.join(plan.role_tags)} | matched {', '.join(plan.matched_skills[:8]) or '—'} | "
+               f"{r.pdf.relative_to(r.pdf.parents[2])}" + (f" | missing required: {', '.join(plan.missing_required)}" if plan.missing_required else ""))
+    if plan.escalate:
+        log.append(f"resume needs review: {plan.escalate}")
+    if mode == "on":
+        if plan.escalate:
+            raise Blocked(f"Résumé tailoring: {plan.escalate}")
+        profile["_job"]["resume_path"] = str(r.pdf)
+    else:
+        log.append("resume shadow mode: uploading the master résumé")
+    return vid
+
+
+def _record_upload(vid: int | None, log: list) -> None:
+    import resumes_db
+    if not vid:
+        return
+    ups = [l for l in log if "-> uploaded " in l and "_Resume." in l]      # real uploads ("kept …" lines are re-checks)
+    if not ups:
+        return
+    ok = all("upload verified" in l for l in ups)
+    parsed = [l for l in log if re.match(r"keep\s+\[text\] (e-?mail|email address|first name)\b", l, re.I)]
+    resumes_db.mark_upload(vid, ok, "; ".join(ups)[:300] + (f" | prefilled/parsed fields kept: {len(parsed)}" if parsed else ""))
+
+
 async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dict]:
     log: list[str] = []
     page = await ctx.new_page()
     url = job["apply_url"]
     ats = detect_ats(url)
     status, extra = "NEEDS_YOU", {}
+    vid = None
+    ctx.__dict__["_bot_uploaded"] = set()        # per-job: files uploaded so far (never re-upload on later passes)
     try:
         if ats in SKIP_SITES:
             raise Blocked(SKIP_SITES[ats])
+        vid = await prepare_resume(job, profile, log)
         try:
             if ats in SUPPORTED:
                 page, target, submit, ats = await _single_page(page, url, ats, profile, log)
@@ -205,7 +340,7 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
                     pass
         else:
             await page.screenshot(path=str(shot), full_page=True)
-            await submit.click()
+            await click_submit(target, submit, log)
             log.append("clicked Submit")
             status = await confirm_submission(target, log, job.get("company", ""))
             # multi-page portals: a Submit can lead to more form pages instead of a confirmation -> keep going
@@ -216,7 +351,7 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
                 log.append(f"more form pages after Submit (round {rounds}) — continuing")
                 page, target, submit = await wizard.run(ctx, page, job, profile, ats, log, resume=True)
                 await captcha.assist(page, log, where="before Submit")
-                await submit.click()
+                await click_submit(target, submit, log)
                 log.append("clicked Submit")
                 status = await confirm_submission(target, log, job.get("company", ""))
             if status == "APPLIED":
@@ -235,6 +370,7 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
     except Exception as e:
         extra["blocker_reason"] = f"Applier error: {type(e).__name__}: {str(e)[:200]}"
         log.append(extra["blocker_reason"])
+        log.append("full error: " + " ".join(str(e).split())[-600:])
         import traceback
         log.append("trace " + " <- ".join(f"{fr.name}:{fr.lineno}" for fr in reversed(traceback.extract_tb(e.__traceback__)[-4:])))
         status = "NEEDS_YOU"
@@ -242,6 +378,10 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
         if not page.is_closed():
             await page.close()
     extra.setdefault("ats", ats)
+    try:
+        _record_upload(vid, log)
+    except Exception as e:
+        log.append(f"warn  could not record the résumé upload: {e}")
     extra["run_log"] = "\n".join(log)
     return status, extra
 
@@ -319,6 +459,7 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
         attempted += 1
         if status == "NEEDS_VISIBLE":
             job["_why"] = extra.get("blocker_reason") or ""
+            job["_log"] = extra.get("run_log") or ""
             deferred.append(job)
             log(f"[apply]   -> deferred to visible window: {extra.get('blocker_reason')}")
             continue
@@ -351,7 +492,7 @@ async def run_applier_passes(pw, live: bool, job_id: int | None = None, limit: i
                 why = "Workday only loads in a visible browser — apply manually (no window is opened: VISIBLE_PASS = False)"
             else:
                 why = f"Needs a visible browser — apply manually ({why[:120]})" if why else "Needs a visible browser — apply manually"
-            db.update_job(j["id"], status="NEEDS_YOU", blocker_reason=why)
+            db.update_job(j["id"], status="NEEDS_YOU", blocker_reason=why, **({"run_log": j["_log"]} if j.get("_log") else {}))
         log(f"[apply] {len(deferred)} job(s) need a visible browser; sent to Needs Me, no window opened ({names})")
         return
     print("\a", end="", flush=True)

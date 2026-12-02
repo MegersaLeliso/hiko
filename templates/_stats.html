@@ -3,6 +3,7 @@
     <div class="text-xs uppercase tracking-wide text-slate-500">Total Scraped</div>
     <div class="text-3xl font-bold">{{ s.total }}</div>
     <div class="text-xs text-slate-400">{{ s.pending }} still in pipeline</div>
+    {% if s.sources %}<div class="text-xs text-slate-400">{% for k, v in s.sources.items() %}{{ 'Simplify' if k == 'simplify_summer2027' else 'intern-list' }} {{ v[0] }} ({{ v[1] }} applied){% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
   </div>
   <div class="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
     <div class="text-xs uppercase tracking-wide text-slate-500">Filtered Out</div>

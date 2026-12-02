@@ -27,6 +27,18 @@ class Answer:
     extra: dict = dc_field(default_factory=dict)
 
 
+def resume_for(p: dict) -> str:
+    """The résumé to upload for the current job: the tailored PDF when TAILOR_MODE = "on" set one, else the master."""
+    return (p.get("_job") or {}).get("resume_path") or str(RESUME_PATH)
+
+
+def _resume_upload(p: dict, note: str = "") -> "Answer":
+    a = Answer("upload", resume_for(p), note=note)
+    if (p.get("_job") or {}).get("resume_path"):
+        a.extra["strict_upload"] = True      # tailored file: the upload must be confirmed, else Needs Me
+    return a
+
+
 def load_profile() -> dict:
     return json.loads(PROFILE_PATH.read_text())
 
@@ -505,28 +517,28 @@ def resolve(f: dict, p: dict) -> Answer:
             what = re.search(r"transcript|cover letter|writing sample|portfolio", near, re.I).group(0).lower()
             return Answer("block", f"Required {what} upload (not the résumé): “{near[:120]}”") if req else Answer("skip", f"{what} upload (optional)")
         if _has(r"^drop files? here|^select files?$|drop files here or select files", L) and not _has(r"cover|transcript", L):
-            return Answer("upload", str(RESUME_PATH), note="Workday Resume/CV upload")
+            return _resume_upload(p, note="Workday Resume/CV upload")
         if _has(r"^supporting documents", L):
             ctx = f.get("ctx", "")
             if re.search(r"resume|résumé|\bcv\b", ctx, re.I) and not re.search(r"cover", ctx, re.I):
-                return Answer("upload", str(RESUME_PATH), note="Oracle résumé slot")
+                return _resume_upload(p, note="Oracle résumé slot")
             if req and not re.search(r"cover|other|transcript|portfolio", ctx, re.I):
                 return Answer("block", f"Required Oracle upload not recognised as résumé (box text: “{ctx[:80]}”)")
             return Answer("skip", f"Oracle supporting-documents slot that isn't the résumé (“{ctx[:50]}”)")
         if _has(r"resume|résumé|\bcv\b|curriculum", L):
-            return Answer("upload", str(RESUME_PATH))
+            return _resume_upload(p)
         # generic button label ("Upload", "Browse", "Attach") whose surrounding block is about the résumé
         # (Teradata/gr8People "Upload Resume" page): not a transcript / cover-letter slot
         if _has(r"^(upload|browse|choose( a)? file|select( a)? file|attach|add( a)? file)$", L) and \
                 re.search(r"\b(upload|attach|add) (your |a )?(resume|résumé|cv)\b|^\s*(resume|résumé|cv)\b", near, re.I | re.M) and \
                 not re.search(r"transcript|cover letter|writing sample|portfolio", near, re.I):
-            return Answer("upload", str(RESUME_PATH), note="résumé upload (from the surrounding text)")
+            return _resume_upload(p, note="résumé upload (from the surrounding text)")
         if _has(r"cover", L):
             return Answer("block", "Required cover letter upload") if req else Answer("skip", "cover letter optional")
         # unlabeled required upload on an application ("From Device", "Upload", "Browse", "Attach") -> résumé
         if req and _has(r"^(upload|browse|choose|select|attach|add)?\s*(a |your )?(file|files|document|attachment)?s?$|from (device|computer)|"
                          r"^upload|^browse|^attach|drag (and|&) drop|drop (files|here)", L) and not _has(r"transcript|portfolio|sample|writing", L):
-            return Answer("upload", str(RESUME_PATH), note="unlabeled required upload treated as résumé")
+            return _resume_upload(p, note="unlabeled required upload treated as résumé")
         return optional_skip()
 
     # ---------------- common HR questions + short generated answers (see common_rules)

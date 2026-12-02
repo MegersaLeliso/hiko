@@ -9,6 +9,7 @@ site type is approved (see approvals.py); otherwise it stops the same way and sa
 Anything the bot can't answer truthfully -> Blocked -> NEEDS_YOU with the reason.
 """
 import re
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from ats import captcha, email_verify, icims, landing, oracle, workday
@@ -205,10 +206,11 @@ async def _click(ctx, page, el, log, what):
         return page
 
 
-async def _sf_upload_resume(target, log):
+async def _sf_upload_resume(target, log, path=None):
     """SuccessFactors 'My Documents': the required Resume is a tile ('Upload a Resume') whose ⊕ opens a
     'Select a source' dialog (Upload from Device / Dropbox / Google). Use the device file input; never the cloud ones."""
     from config import RESUME_PATH
+    path = Path(path or RESUME_PATH)
     for comp in await target.locator(".attachmentComponentInput:visible").all():
         label = await comp.evaluate("""e => { const f = e.closest('.RCMFormField, .rcmFormElement');
             const l = f && f.querySelector('label'); return l ? l.innerText : ''; }""")
@@ -225,11 +227,11 @@ async def _sf_upload_resume(target, log):
         inp = dlg.locator("input[type=file]") if await dlg.count() else target.locator("input[type=file]")
         if not await inp.count():
             raise Blocked("SuccessFactors résumé upload dialog had no device file input — upload the résumé manually")
-        await inp.first.set_input_files(str(RESUME_PATH))
+        await inp.first.set_input_files(str(path))
         for _ in range(30):
             await target.wait_for_timeout(1000)
             if await comp.locator("[id$='_attachSuccess']:not(.displayNone), [id$='_attachDownloadLabel']:not(.displayNone)").count():
-                log.append(f"fill  [file] SuccessFactors Resume -> uploaded {RESUME_PATH.name}")
+                log.append(f"fill  [file] SuccessFactors Resume -> uploaded {path.name} (upload verified: site shows it attached)")
                 return
         raise Blocked("SuccessFactors résumé upload did not finish — upload it manually")
 
@@ -417,7 +419,7 @@ async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: 
                 await exp.first.click()
                 await target.wait_for_timeout(1500)
                 log.append("nav   SuccessFactors: expanded all form sections")
-            await _sf_upload_resume(target, log)
+            await _sf_upload_resume(target, log, (profile.get("_job") or {}).get("resume_path"))
         # an idle-session warning ("Your session is about to expire": End Session / Continue Working) hides the form
         keep = await _visible_button(target, KEEP_SESSION_RX)
         if keep:
@@ -540,6 +542,12 @@ async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: 
             if LOGIN_TEXT_RX.search(body):
                 raise Blocked(f"Unrecognized sign-in page on {urlsplit(page.url).netloc} (“{await _heading(target)}”) — "
                               "no fields/buttons the bot can use; apply manually")
+            # slow SPA hand-offs (Teradata after the emailed code): give the next page two more chances to render
+            if state.get("empty_waits", 0) < 2:
+                state["empty_waits"] = state.get("empty_waits", 0) + 1
+                log.append("wait  page has no fields yet — waiting for it to render")
+                await page.wait_for_timeout(5000)
+                continue
             raise Blocked(f"No application form found on {urlsplit(page.url).netloc} — apply manually")
         why = await _stuck_details(page, target, None, job)
         log.append(f"stuck no Next/Submit: {why}")

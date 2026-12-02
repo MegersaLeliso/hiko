@@ -9,6 +9,6 @@ case "${1:-run}" in
   scout)     $PY scraper.py ;;
   dry-run)   $PY pipeline.py --dry-run ;;
   run|live)  $PY pipeline.py --live ;;
-  test)      $PY tests/test_filter.py ;;
+  test)      $PY tests/test_filter.py && $PY tests/test_tailor.py && $PY tests/test_simplify.py ;;
   *) echo "unknown command"; exit 1 ;;
 esac

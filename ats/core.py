@@ -154,9 +154,54 @@ async def _is_wd_search(el) -> bool:
 MENU_PLACEHOLDER_RX = re.compile(r"^\s*(no options?( available)?|no results( found)?|loading\W*|searching\W*|type to search\W*)\s*$", re.I)
 
 
+UPLOAD_SEEN_JS = """([el, name, stem]) => {
+    const t = (document.body.innerText || '').toLowerCase();
+    if (t.includes(name.toLowerCase())) return 'page shows ' + name;
+    if (stem.length > 6 && t.includes(stem.toLowerCase().replace(/_/g, ' '))) return 'page shows ' + stem;
+    if (stem.length > 6 && t.includes(stem.toLowerCase())) return 'page shows ' + stem;
+    try { if (el && el.files && el.files.length && el.files[0].name === name) return 'input only: ' + name; } catch (e) {}
+    return ''; }"""
+
+
+async def _verify_upload(page: Page, el, ans: Answer) -> str:
+    """Confirm the site received THIS file (input.files or the file name shown on the page). Tailored résumés
+    (ans.extra['strict_upload']) must be confirmed, otherwise the job stops (no silent fallback)."""
+    name = Path(ans.value).name
+    stem = Path(ans.value).stem
+    seen = ""
+    for _ in range(8):
+        try:
+            seen = await page.evaluate(UPLOAD_SEEN_JS, [await el.element_handle(timeout=1000) if await el.count() else None, name, stem])
+        except Exception:
+            try:
+                seen = await page.evaluate(UPLOAD_SEEN_JS, [None, name, stem])
+            except Exception:
+                seen = ""
+        if seen.startswith("page shows"):
+            return f" (upload verified: {seen})"
+        await page.wait_for_timeout(750)
+    if ans.extra.get("strict_upload"):
+        raise Blocked(f"Tailored résumé upload could not be confirmed (the site never showed “{name}”) — check the upload, then Retry")
+    return f" (upload not confirmed: {seen or 'file name not shown'})"
+
+
 async def _choose_combobox(page: Page, el, ans: Answer) -> str | None:
-    is_button = await el.evaluate("e => e.tagName === 'BUTTON'")
-    await el.click()
+    is_button = await el.evaluate("e => e.tagName === 'BUTTON' || (e.tagName === 'DIV' && e.getAttribute('role') === 'combobox')")
+    try:
+        await el.click(timeout=6_000)
+    except Exception:
+        # its own placeholder / value layer sits on top of the input (Paylocity "Select a state"): click through it,
+        # then open from the keyboard if that still showed nothing
+        try:
+            await el.click(force=True, timeout=4_000)
+        except Exception:
+            await el.focus()
+        await page.wait_for_timeout(300)
+        try:
+            if not await (await _combobox_options(page, el)).count():
+                await el.press("ArrowDown")
+        except Exception:
+            pass
     await page.wait_for_timeout(400)
 
     async def visible_options():
@@ -334,6 +379,17 @@ async def fill_field(page: Page, f: dict, ans: Answer) -> str:
             return "kept existing chips"
         return "added " + ", ".join(f"“{x}”" for x in added)
     if ans.action == "upload":
+        # already uploaded THIS file for this job and the page still shows it attached: keep it. Re-uploading makes
+        # parsing portals (UKG) re-read the résumé and wipe fields filled since (Address 1 / Zip)
+        ctx_obj = page.context if hasattr(page, "context") else page.page.context
+        done = ctx_obj.__dict__.setdefault("_bot_uploaded", set())
+        name = Path(ans.value).name
+        if str(ans.value) in done:
+            seen = await page.evaluate(UPLOAD_SEEN_JS, [None, name, Path(ans.value).stem])
+            if seen.startswith("page shows"):
+                f["_picked"] = True
+                return f"kept {name} (already uploaded for this job; {seen})"
+        done.add(str(ans.value))
         if not await el.is_visible():
             # hidden input behind a visible 'From Device' / 'Upload' control: use the real file chooser
             picker = page.get_by_text(f["label"], exact=True) if f["label"] else page.locator("#__none__")
@@ -346,11 +402,13 @@ async def fill_field(page: Page, f: dict, ans: Answer) -> str:
                             page.expect_file_chooser(timeout=4_000) as fc:
                         await picker.first.click()
                     await (await fc.value).set_files(ans.value)
-                    return f"uploaded {Path(ans.value).name} (via “{f['label'][:30]}”)"
+                    return f"uploaded {Path(ans.value).name} (via “{f['label'][:30]}”)" + await _verify_upload(page, el, ans)
+                except Blocked:
+                    raise
                 except Exception:
                     pass
         await el.set_input_files(ans.value)
-        return f"uploaded {Path(ans.value).name}"
+        return f"uploaded {Path(ans.value).name}" + await _verify_upload(page, el, ans)
     if ans.action == "check":
         try:
             await el.check(timeout=2_000)          # real click: some sites' JS ignores programmatic checks
@@ -693,7 +751,8 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
     missing = [f["label"] for f in final if f["required"] and not f["value"] and f["kind"] != "combobox" and f["label"] not in picked
                and re.search(r"[a-z]", f["label"], re.I) and not re.match(r"\s*\*?\s*indicates (a )?required", f["label"], re.I)]  # legends
     if missing:   # a tick that didn't register (seen on Workday self-ID in live runs): answer those once more
-        retry = [f for f in final if f["label"] in missing and f["kind"] in ("checkbox_group", "radio", "checkbox")]
+        # text too: UKG re-parses an uploaded résumé a few seconds later and blanks Address 1 / Zip after we filled them
+        retry = [f for f in final if f["label"] in missing and f["kind"] in ("checkbox_group", "radio", "checkbox", "text", "textarea")]
         for f in retry:
             ans = resolve(f, profile)
             if ans.action not in ("skip", "block"):
