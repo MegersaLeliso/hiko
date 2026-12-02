@@ -26,6 +26,9 @@ def L(**kw):
 
 
 check("tracking params stripped, ATS params kept", s.clean_url(L()["url"]) == "https://boards.greenhouse.io/acme/jobs/1?gh_jid=1")
+check("Lever /apply -> posting page", s.clean_url("https://jobs.lever.co/veeva/abc/apply") == "https://jobs.lever.co/veeva/abc")
+check("Ashby /application?embed -> posting page",
+      s.clean_url("https://jobs.ashbyhq.com/acme/abc/application?embed=true") == "https://jobs.ashbyhq.com/acme/abc")
 check("url_key ignores case/www/trailing slash", s.url_key("https://WWW.Acme.com/Jobs/1/") == s.url_key("https://acme.com/jobs/1"))
 check("name_key ignores punctuation", s.name_key("Acme, Inc.", "SWE Intern – Summer") == s.name_key("acme inc", "swe intern summer"))
 check("active Summer 2027 kept", s.skip_reason(L()) is None)
