@@ -138,7 +138,7 @@
     "prior_internship_experience": "No",
     "prior_relationship_with_company": "No",
     "phone_device_type": "REPLACE_ME",
-    "sms_application_updates": "Yes",
+    "sms_application_updates": "No",
     "age_16_plus": "Yes",
     "age_range": "REPLACE_ME",
     "relatives_or_close_ties_at_company": "No",
@@ -156,8 +156,9 @@
   "form_preferences": {
     "available_onsite_or_hybrid": true,
     "available_onsite_or_hybrid_note": "Willing to relocate anywhere in the US for a summer internship; answer Yes to in-office / hybrid / on-site availability questions.",
-    "consent_sms_updates_when_required": true,
-    "consent_sms_updates_note": "Tick 'OK to text me updates' style checkboxes only when the form marks them required."
+    "sms_opt_out": true,
+    "skip_optional_phone": true,
+    "sms_phone_note": "Never opt in to text messages: optional SMS boxes stay unticked (pre-ticked ones are unticked), SMS questions are answered No / opt out, and a form that REQUIRES SMS consent goes to Needs Me. Optional phone fields are left blank (prefilled ones cleared); required phone fields are filled."
   },
   "availability": {
     "start_date": "June 1, 2027",
