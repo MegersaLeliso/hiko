@@ -28,7 +28,11 @@ from ats.email_verify import GMAIL_URL, SESSION_EXPIRED
 
 ATS_DOMAINS = ("myworkday.com", "greenhouse.io", "greenhouse-mail.io", "lever.co", "ashbyhq.com", "icims.com",
                "oraclecloud.com", "hackerrank.com", "codesignal.com", "hirevue.com", "eightfold.ai", "ukg.net",
-               "ultipro.com", "workablemail.com", "smartrecruiters.com", "codility.com", "shl.com")
+               "ultipro.com", "workablemail.com", "smartrecruiters.com", "codility.com", "shl.com",
+               # added 2026-12-02: more ATS / scheduling / assessment senders (matched on the first label, e.g. "jobvite")
+               "jobvite.com", "taleo.net", "successfactors.com", "avature.net", "paradox.ai", "rippling.com", "bamboohr.com",
+               "applytojob.com", "breezy.hr", "pinpointhq.com", "goodtime.io", "calendly.com", "hackerearth.com", "pymetrics.com",
+               "byteboard.dev", "modernhire.com", "harver.com")
 RANK = {"waiting": 0, "rejected": 1, "assessment": 2, "interview": 3}
 STOP_WORDS = {"inc", "llc", "ltd", "corp", "corporation", "co", "company", "group", "the", "and", "of", "technologies",
               "technology", "holdings", "international", "usa", "us", "na", "north", "america", "services", "systems"}
@@ -43,13 +47,16 @@ REJECT_RX = re.compile(
     r"(role|position|requisition) (has been|is now|was) (closed|cancell?ed)|not able to offer you|unable to offer you|"
     r"not (a|the right) (match|fit) at this time", re.I)
 ASSESS_RX = re.compile(
-    r"hackerrank|codesignal|codility|hirevue|\bshl\b|coderbyte|karat|testgorilla|"
+    r"hackerrank|codesignal|codility|hirevue|\bshl\b|coderbyte|karat|testgorilla|hackerearth|pymetrics|byteboard|"
+    r"modern ?hire|harver|\bmettl\b|imocha|testdome|qualified\.io|criteria (corp|cognitive)|"
     r"online assessment|\bOA\b|coding (challenge|assessment|test|exercise)|technical (assessment|challenge)|"
     r"take[- ]home|(complete|take|finish) (an?|the|your|this) [\w\s-]{0,30}?(assessment|challenge|test)|"
     r"assessment (invitation|invite|link)|invit\w+ (you )?to (complete|take)", re.I)
 INTERVIEW_RX = re.compile(
     r"\binterview(s|ing)?\b.{0,60}\b(schedul|invit|availab|time slot|book)|(schedul|invit|book)\w*.{0,40}\binterview|"
     r"phone screen|recruiter (call|screen|chat)|technical interview|goodtime|calendly|"
+    r"interview (request|invitation|confirmation|confirmed)|superday|"
+    r"(first|second|final|1st|2nd|next)[- ]round interview|(video|virtual|zoom|teams|onsite|on-site) interview\b|"
     r"(move|moving|advance) (you )?(forward )?to the next (step|round|stage)|next round|"
     r"(would|'d) (like|love) to (speak|chat|talk|meet|connect) with you|share (your|some) availability|"
     r"select a time|pick a time", re.I)
@@ -71,7 +78,8 @@ def _factual(text: str) -> str:
     parts = re.split(r"(?<=[.!?])\s+|\n+", text)
     return "\n".join(p for p in parts if not HYPOTHETICAL_RX.search(p))
 STRONG_INTERVIEW_RX = re.compile(r"goodtime|calendly|schedule (your|an|a) (interview|call|time)|select a time|"
-                                 r"share (your|some) availability|invite you to (an? )?interview", re.I)
+                                 r"share (your|some) availability|invite you to (an? )?interview|"
+                                 r"interview (invitation|confirmation|confirmed)|superday", re.I)
 NOT_STATUS_RX = re.compile(r"verification code|one[- ]time pass|confirm your (identity|email)|reset your password|"
                            r"activate your account|job alert|jobs? (you might|recommended|for you)|newsletter|webinar", re.I)
 
@@ -253,7 +261,7 @@ def build_queries(jobs: list[dict], days: int) -> list[str]:
     qs = [f"{base} {{{' '.join('from:' + d for d in ATS_DOMAINS)}}}"]
     for i in range(0, len(terms), 10):
         chunk = " ".join(f'"{t}"' for t in terms[i:i + 10])
-        qs.append(f"{base} {{{chunk}}} {{application applying applied candidate interview assessment position role internship intern}}")
+        qs.append(f"{base} {{{chunk}}} {{application applying applied candidate interview assessment position role internship intern \"next steps\" availability schedule}}")
     return qs
 
 

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import uvicorn
@@ -118,7 +118,7 @@ def running() -> bool:
     """True if ANY pipeline/applier is running (also ones started from the terminal): they share one Chrome profile."""
     if _proc is not None and _proc.poll() is None:
         return True
-    r = subprocess.run(["pgrep", "-f", r"(pipeline|applier|scraper|filter|email_tracker)\.py"], capture_output=True, text=True)
+    r = subprocess.run(["pgrep", "-f", r"(pipeline|applier|scraper|filter|email_tracker|digest)\.py"], capture_output=True, text=True)
     return bool(r.stdout.strip())
 
 
@@ -167,8 +167,50 @@ def autorun_next(cfg: dict) -> datetime | None:
     return datetime.fromisoformat(cfg["last_start"]) + timedelta(hours=cfg["interval_hours"])
 
 
+_DIGEST_SEEN: dict[str, float] = {}      # day -> when the dashboard first saw that day's digest due + unsent
+_DIGEST_SPAWNED = [0.0]
+
+
+def digest_hold(now: datetime, cfg: dict, state: str | None, first_seen: float | None, now_ts: float) -> bool:
+    """Hold new pipeline runs (shared browser) from 30 min before the send time until that day's digest is out —
+    including a late first wake/login (e.g. 8:00) — but never longer than 45 min past the moment it became pending,
+    so an offline / failing digest can't block runs all day."""
+    send_at = now.replace(hour=int(cfg["hour"]), minute=int(cfg["minute"]), second=0, microsecond=0)
+    if not cfg.get("enabled", True) or state == "sent":
+        return False
+    if send_at - timedelta(minutes=30) <= now < send_at:
+        return True
+    import digest
+    if not digest.is_due(now, cfg) or state == "failed":
+        return False
+    return first_seen is None or now_ts - first_seen < 45 * 60
+
+
+def digest_tick() -> bool:
+    """Backup trigger for the daily digest (the LaunchAgent is the main one): start `digest.py --scheduled` when it is
+    due and not sent yet (at most every 10 minutes; the digest itself guarantees one email per day). Returns True
+    while new pipeline runs should wait for the digest (see digest_hold)."""
+    import digest
+    cfg = digest.load_config()
+    now = datetime.now(db.LOCAL_TZ)
+    day = now.date().isoformat()
+    state = digest.today_state(day)
+    if digest.is_due(now, cfg) and state != "sent":
+        _DIGEST_SEEN.setdefault(day, time.time())
+        if not running() and time.time() - _DIGEST_SPAWNED[0] > 600:
+            _DIGEST_SPAWNED[0] = time.time()
+            subprocess.Popen([sys.executable, str(ROOT / "digest.py"), "--scheduled"], cwd=str(ROOT),
+                             stdout=subprocess.DEVNULL, stderr=open(LOG_DIR / "digest.stderr", "w"), start_new_session=True)
+    return digest_hold(now, cfg, state, _DIGEST_SEEN.get(day), time.time())
+
+
 def autorun_tick():
     """Start one scheduled pipeline run if it is due. Never overlaps another bot process (shared Chrome profile)."""
+    try:
+        if digest_tick():
+            return               # today's digest is due/pending: let it use the browser first
+    except Exception as e:
+        print("digest tick error:", e, flush=True)
     cfg = autorun_cfg()
     nxt = autorun_next(cfg)
     if not nxt or datetime.now() < nxt or running():

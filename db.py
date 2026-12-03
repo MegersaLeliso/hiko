@@ -129,14 +129,38 @@ CREATE TABLE IF NOT EXISTS email_outcomes (      -- one row per Gmail thread alr
     processed_at TEXT NOT NULL
 );
 """
+DIGEST_SCHEMA = """
+CREATE TABLE IF NOT EXISTS digest_runs (         -- one row per local day: claimed before sending, so it goes out once
+    day        TEXT PRIMARY KEY,                  -- YYYY-MM-DD (New York)
+    status     TEXT NOT NULL,                     -- sending | sent | failed
+    claimed_at TEXT NOT NULL,
+    sent_at    TEXT,
+    subject    TEXT,
+    method     TEXT,
+    note       TEXT,
+    pid        INTEGER,                           -- process holding a 'sending' claim (dead pid = crashed / rebooted)
+    collected_at TEXT                             -- when the sent digest's data was gathered ("new since" cutoff)
+);
+CREATE TABLE IF NOT EXISTS digest_reported (     -- (job, outcome) pairs already announced as new in a digest
+    job_id      INTEGER NOT NULL,
+    outcome     TEXT NOT NULL,
+    reported_at TEXT NOT NULL,
+    PRIMARY KEY (job_id, outcome)
+);
+"""
 
 
 def init_db():
     with connect() as c:
         c.executescript(SCHEMA)
         c.executescript(EMAIL_SCHEMA)
+        c.executescript(DIGEST_SCHEMA)
         c.executescript(RESUME_SCHEMA)
         c.executescript(SOURCE_RUNS_SCHEMA)
+        have_d = {r[1] for r in c.execute("PRAGMA table_info(digest_runs)")}
+        for col, decl in (("pid", "INTEGER"), ("collected_at", "TEXT")):
+            if col not in have_d:
+                c.execute(f"ALTER TABLE digest_runs ADD COLUMN {col} {decl}")
         have = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
         for col, decl in {**OUTCOME_COLUMNS, **RESUME_COLUMNS, **SOURCE_COLUMNS}.items():
             if col not in have:

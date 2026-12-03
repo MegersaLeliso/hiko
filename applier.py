@@ -456,7 +456,8 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
             log(f"[apply] daily live cap ({DAILY_LIVE_CAP}) reached; stopping")
             break
         log(f"[apply] {job['company']} – {job['title']}  ({job['apply_url'][:80]})")
-        profile["_job"] = {"company": job["company"], "title": job["title"], "ats": job.get("ats") or ""}   # for tailored short answers
+        profile["_job"] = {"company": job["company"], "title": job["title"], "ats": job.get("ats") or "",   # for tailored short answers
+                           "source": job.get("source") or ""}                                              # where the bot found the job ("How did you hear")
         profile.pop("_gh_emp_block", None)
         profile.pop("_wd_fallback_exp", None)      # per-job: never carry the fallback job over from the previous application
         try:
