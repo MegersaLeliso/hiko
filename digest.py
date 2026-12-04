@@ -197,7 +197,14 @@ def collect(c, now_utc: datetime) -> dict:
     for key, ids, outcome, subject, mail_date in c.execute(
             "SELECT msg_key, job_ids, outcome, subject, mail_date FROM email_outcomes WHERE outcome IN ('interview','assessment','rejected') "
             "AND processed_at > ? ORDER BY processed_at", (cutoff,)):
-        hit = [jobs[i] for i in json.loads(ids or "[]") if i in jobs]
+        linked = json.loads(ids or "[]")
+        if not linked and outcome in ("interview", "assessment"):
+            # an invite no tracked application matched (applied elsewhere / different company name): still news
+            from email_tracker import guess_company
+            new[outcome].append({"company": guess_company(subject or ""), "title": "not linked to a tracked application",
+                                 "subject": (subject or "")[:120], "when": mail_date or ""})
+            continue
+        hit = [jobs[i] for i in linked if i in jobs]
         hit = [j for j in hit if not (j.get("outcome_note") or "").startswith("set by you")]
         if not hit:
             continue

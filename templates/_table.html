@@ -34,6 +34,17 @@
 </div>
 {% endif %}
 
+{% if untracked %}
+<div class="subbar" style="display:block">
+  <div class="text-sm font-semibold">{{ untracked|length }} invite email{{ '' if untracked|length == 1 else 's' }} not linked to a tracked application <span class="meta">(last 14 days — applied elsewhere, or the company name differs)</span></div>
+  <ul class="text-sm mt-1">
+    {% for u in untracked %}
+    <li>{% if u.outcome == 'interview' %}<span class="star" aria-hidden="true">★</span> Interview{% else %}Assessment{% endif %} · <strong>{{ u.company }}</strong> — “{{ u.subject[:140] }}” <span class="meta">{{ u.when }}</span></li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 {% if not jobs %}
 <div class="empty">
   <div class="font-display text-lg font-semibold">{{ 'Nothing needs you right now' if tab == 'needs' else 'Nothing here yet' }}</div>
