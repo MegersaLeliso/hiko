@@ -26,9 +26,10 @@
     {% endfor %}
   </div>
   <div class="flex items-center gap-2">
-    <span id="sync-msg" class="text-sm"></span>
-    <button hx-post="/sync-email" hx-target="#sync-msg" title="Read Gmail for interview invites, assessments and rejections"
-            class="btn btn-sm"><svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="m3.5 6 6.5 5 6.5-5"/></svg>Sync email</button>
+    <span id="mail-status" class="text-sm" hx-get="/partials/mail-status" hx-trigger="load" hx-swap="outerHTML"></span>
+    <button hx-post="/sync-email" hx-target="#mail-status" hx-swap="outerHTML"
+            title="Check Gmail now for interview invites, assessments and rejections (runs separately from application runs)"
+            class="btn btn-sm"><svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="m3.5 6 6.5 5 6.5-5"/></svg>Check email now</button>
   </div>
 </div>
 {% endif %}

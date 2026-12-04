@@ -20,6 +20,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 
 import db
+import mail_check
 from applier import approve_site, approved_sites
 from ats.wizard import site_key
 from config import DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT, SCREENSHOT_DIR
@@ -118,10 +119,11 @@ def _start(cmd: list[str], capture_stdout: bool = False, banner: str = "=== re-r
 
 
 def running() -> bool:
-    """True if ANY pipeline/applier is running (also ones started from the terminal): they share one Chrome profile."""
+    """True if ANY pipeline/applier/digest is running (also ones started from the terminal): they share one Chrome
+    profile. Email checks use their own profile (mail_check.py), so they neither count here nor wait on this."""
     if _proc is not None and _proc.poll() is None:
         return True
-    r = subprocess.run(["pgrep", "-f", r"(pipeline|applier|scraper|filter|email_tracker|digest)\.py"], capture_output=True, text=True)
+    r = subprocess.run(["pgrep", "-f", mail_check.MAIN_PROFILE_PROCS], capture_output=True, text=True)
     return bool(r.stdout.strip())
 
 
@@ -342,11 +344,39 @@ def set_outcome(request: Request, job_id: int, outcome: str = Form(...)):
     return templates.TemplateResponse(request, "_outcome.html", {"j": j, "outcomes": db.OUTCOMES})
 
 
+MAIL_LOG = LOG_DIR / "mail_check.log"
+
+
+def mail_status_ctx() -> dict:
+    last = mail_check.last_check()
+    ok = mail_check.last_success()
+    running = mail_check.check_running()
+    return {"running": running, "last": last, "ok": ok, "ready": mail_check.mail_profile_ready(),
+            "last_when": db.to_local(last["finished_at"] or last["started_at"]) if last else "",
+            "ok_when": db.to_local(ok["finished_at"]) if ok else ""}
+
+
+@app.get("/partials/mail-status", response_class=HTMLResponse)
+def mail_status(request: Request):
+    return templates.TemplateResponse(request, "_mail_status.html", mail_status_ctx())
+
+
 @app.post("/sync-email", response_class=HTMLResponse)
-def sync_email():
-    if not _start([str(ROOT / "email_tracker.py")], capture_stdout=True, banner="=== sync email status (Gmail) ==="):
-        return HTMLResponse('<span class="text-amber-600">A run is using the browser — status syncs automatically when it ends.</span>')
-    return HTMLResponse('<span class="text-emerald-600">Checking Gmail in the background… reopen this tab in a minute.</span>')
+def sync_email(request: Request):
+    """On-demand email/status check. Runs in its own process and its own browser profile, so it starts even while an
+    application run or the digest holds the main browser, and it never delays them."""
+    if not mail_check.check_running():
+        LOG_DIR.mkdir(exist_ok=True)
+        with MAIL_LOG.open("a") as out:
+            out.write(f"=== email check from the dashboard, {datetime.now():%Y-%m-%d %H:%M} ===\n")
+            out.flush()
+            subprocess.Popen([sys.executable, "-u", str(ROOT / "email_tracker.py"), "--trigger", "dashboard"], cwd=str(ROOT),
+                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        for _ in range(20):                 # let it take the lock so the status shows "checking…" immediately
+            if mail_check.check_running():
+                break
+            time.sleep(0.1)
+    return templates.TemplateResponse(request, "_mail_status.html", {**mail_status_ctx(), "running": True})
 
 
 # ------------------------------------------------------------------ tailored résumés

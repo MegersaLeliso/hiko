@@ -33,6 +33,8 @@ token*.json
 storage_state*.json
 cookies*.json
 browser_session/
+browser_session*/
+*.lock
 *user-data*/
 *_profile/
 
