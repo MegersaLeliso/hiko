@@ -1,4 +1,7 @@
-"""Local dashboard:  python dashboard.py  ->  http://127.0.0.1:8000"""
+"""Local dashboard:  python dashboard.py  ->  http://127.0.0.1:8000
+
+    python dashboard.py --install | --uninstall | --status   # LaunchAgent: start at login, restart if it dies
+"""
 import json
 import re
 import os
@@ -489,7 +492,82 @@ def run_now():
                         'a Chrome window opens at the end only if a job needs you (CAPTCHA / Workday).</span>')
 
 
+# ---------------------------------------------------------------- launchd (start at login, restart if it dies)
+LABEL = "com.hiko.dashboard"
+PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+# launchd opens stdout/stderr itself, and macOS privacy protection blocks it from creating files under
+# ~/Desktop / ~/Documents (spawn fails with EX_CONFIG), so the agent's console log lives in ~/Library/Logs.
+AGENT_LOG = Path.home() / "Library" / "Logs" / "hiko" / "dashboard.log"
+
+
+def plist_xml() -> str:
+    """Generated at install time from this checkout's location, so no machine paths live in git."""
+    py = ROOT / ".venv" / "bin" / "python"
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>{LABEL}</string>
+    <key>ProgramArguments</key>
+    <array><string>{py}</string><string>{ROOT / 'dashboard.py'}</string></array>
+    <key>WorkingDirectory</key><string>{ROOT}</string>
+    <key>EnvironmentVariables</key>
+    <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>StandardOutPath</key><string>{AGENT_LOG}</string>
+    <key>StandardErrorPath</key><string>{AGENT_LOG}</string>
+</dict>
+</plist>
+"""
+
+
+def _port_holder() -> str:
+    r = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{DASHBOARD_PORT}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def install():
+    AGENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    PLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PLIST_PATH.write_text(plist_xml())
+    dom = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", f"{dom}/{LABEL}"], capture_output=True)
+    if pids := _port_holder():
+        print(f"port {DASHBOARD_PORT} is held by pid {pids.replace(chr(10), ', ')} (a manually started dashboard?) — "
+              "stop it first, or launchd will keep retrying until it is free")
+    r = subprocess.run(["launchctl", "bootstrap", dom, str(PLIST_PATH)], capture_output=True, text=True)
+    print("installed" if r.returncode == 0 else f"launchctl bootstrap failed: {r.stderr.strip()}", PLIST_PATH)
+
+
+def uninstall():
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+    PLIST_PATH.unlink(missing_ok=True)
+    print("uninstalled")
+
+
+def status():
+    r = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"], capture_output=True, text=True)
+    print("LaunchAgent:", "loaded" if r.returncode == 0 else "NOT loaded (python dashboard.py --install)", "· log:", AGENT_LOG)
+    pids = _port_holder()
+    print(f"http://{DASHBOARD_HOST}:{DASHBOARD_PORT}:", f"listening (pid {pids})" if pids else "not listening")
+
+
 if __name__ == "__main__":
-    db.init_db()
-    print(f"Dashboard: http://{DASHBOARD_HOST}:{DASHBOARD_PORT}")
-    uvicorn.run(app, host=DASHBOARD_HOST, port=DASHBOARD_PORT, log_level="warning")
+    import argparse
+    ap = argparse.ArgumentParser(description="Hiko dashboard (no flag = serve)")
+    g = ap.add_mutually_exclusive_group()
+    for flag in ("--install", "--uninstall", "--status"):
+        g.add_argument(flag, action="store_true")
+    a = ap.parse_args()
+    if a.install:
+        install()
+    elif a.uninstall:
+        uninstall()
+    elif a.status:
+        status()
+    else:
+        db.init_db()
+        print(f"Dashboard: http://{DASHBOARD_HOST}:{DASHBOARD_PORT}")
+        uvicorn.run(app, host=DASHBOARD_HOST, port=DASHBOARD_PORT, log_level="warning")

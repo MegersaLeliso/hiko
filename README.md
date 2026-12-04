@@ -188,6 +188,7 @@ security add-generic-password -U -s freshman-intern-bot-portal -a your-email@exa
 .venv/bin/python digest.py --install | --status    # 6:00 AM LaunchAgent / last sends
 ```
 
+.venv/bin/python dashboard.py --install | --status # dashboard LaunchAgent: starts at login, restarts if it dies
 ## Project layout
 ```
 pipeline.py          scout (intern-list + Simplify) → resolve → filter → apply → email sync
