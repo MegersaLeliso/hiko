@@ -1,9 +1,14 @@
 """Application Status Tracker: reads your Gmail (same logged-in browser profile as ats/email_verify.py, no OAuth)
 and sets each submitted job's outcome: waiting / assessment / interview / rejected.
 
-    python email_tracker.py            # routine run: mail from the last 3 days
+    python email_tracker.py            # check now (covers the gap since the last check: 3-14 days)
     python email_tracker.py --days 14  # backfill
     python email_tracker.py --dry      # classify and print, change nothing
+    python email_tracker.py --status   # when the last checks ran and what they found
+    python email_tracker.py --login    # sign the email-check browser profile in to Gmail (rarely needed)
+
+Checks run in their own browser profile (see mail_check.py), so they work at any time — also while an application
+run or the digest is using the main browser — and never block those.
 
 Only emails that match a company you applied to (or come from an ATS domain) are opened. Each Gmail thread is
 classified once (table email_outcomes), so a status you set by hand on the dashboard sticks until a NEW email
@@ -22,7 +27,6 @@ from urllib.parse import quote
 from playwright.async_api import async_playwright
 
 import db
-from browser import open_context
 from ats.core import Blocked
 from ats.email_verify import GMAIL_URL, SESSION_EXPIRED
 
@@ -356,18 +360,11 @@ def _remember(r: dict, hits: list[dict], outcome: str, dry: bool):
                   (r["key"], json.dumps([j["id"] for j in hits]), outcome, r["subject"][:200], r["date"], db.now()))
 
 
-async def sync_standalone(days: int, dry: bool = False, log=print, pw=None):
-    """Open the shared profile headless (only when no other run holds it), sync, close."""
-    async def go(p):
-        ctx = await open_context(p, headless=True)
-        try:
-            return await sync(ctx, days=days, dry=dry, log=log)
-        finally:
-            await ctx.close()
-    if pw is not None:
-        return await go(pw)
-    async with async_playwright() as p:
-        return await go(p)
+async def sync_standalone(days: int | None = None, dry: bool = False, log=print, pw=None, trigger: str = "after-run",
+                          wait: float = 0) -> dict:
+    """One recorded email check in the dedicated email-check profile (never the shared application profile)."""
+    import mail_check
+    return await mail_check.run_check(trigger, days=days, dry=dry, log=log, wait=wait, pw=pw)
 
 
 def first_run_days(default: int = 3) -> int:
@@ -377,14 +374,42 @@ def first_run_days(default: int = 3) -> int:
     return 14 if n == 0 else default
 
 
+def print_status():
+    import mail_check
+    rows = mail_check.recent_checks(5)
+    print("email-check profile:", "signed in" if mail_check.mail_profile_ready() else
+          "not signed in yet (signs in automatically when the application browser is idle, or use --login)")
+    print("check running now:", "yes" if mail_check.check_running() else "no")
+    if not rows:
+        print("no email checks recorded yet")
+    for r in rows:
+        when = datetime.fromisoformat(r["started_at"]).astimezone(db.LOCAL_TZ)
+        counts = f"{r['emails']} read, {r['changed']} change(s)" if r["status"] == "ok" else (r["note"] or "")
+        print(f"  {when:%a %b %-d %-I:%M %p}  {r['trigger']:<9} {r['status']:<11} {counts}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--days", type=int, help="look back this many days (default: 14 on the first run, then 3)")
+    ap.add_argument("--days", type=int, help="look back this many days (default: covers the gap since the last check)")
     ap.add_argument("--dry", action="store_true", help="print what would change, write nothing")
+    ap.add_argument("--trigger", default="cli", help=argparse.SUPPRESS)      # dashboard passes 'dashboard'
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--status", action="store_true", help="show recent checks")
+    g.add_argument("--login", action="store_true", help="sign the email-check profile in to Gmail (visible window)")
     a = ap.parse_args()
-    db.init_db()
+    import mail_check
+    mail_check.init()
+    if a.status:
+        print_status()
+        sys.exit(0)
     try:
-        asyncio.run(sync_standalone(a.days or first_run_days(), dry=a.dry))
+        if a.login:
+            asyncio.run(mail_check.login())
+        else:
+            asyncio.run(sync_standalone(a.days, dry=a.dry, trigger=a.trigger))
+    except mail_check.MailCheckBusy as e:
+        print(f"[mail] {e} — results will show when it finishes")
+        sys.exit(3)
     except Blocked as e:
         print(f"[mail] stopped: {e}")
         sys.exit(2)

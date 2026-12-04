@@ -61,7 +61,7 @@ PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 DIGEST_SUBJECT_RX = re.compile(r"^(Good News: Job application and \d+ interview requests? here|"
                                r"Internship status: Some Assessment been requested|Just Normal Internship status of the day)")
 HEARTBEAT_STALE_MIN = 15        # a 'sending' claim whose holder stopped updating it for this long is abandoned
-BOT_PROCS = r"(pipeline|applier|scraper|filter|email_tracker)\.py"
+BOT_PROCS = r"(pipeline|applier|scraper|filter)\.py"   # users of the shared profile (email checks have their own)
 NEWS = ("interview", "assessment", "rejected")
 MAX_LIST = 15
 
@@ -452,22 +452,19 @@ async def send_gmail_web(to: str, subject: str, body: str, since_epoch: int, mid
 
 
 async def sync_outcomes(cfg: dict) -> str:
-    """Refresh interview / assessment / rejection outcomes from Gmail first (window covers any days the Mac was off)."""
+    """Refresh interview / assessment / rejection outcomes from Gmail first (window covers any days the Mac was off).
+    Uses the email-check profile, so an application run holding the main browser doesn't stop it; if an on-demand
+    check is in progress it waits for that one (up to 5 minutes) and then checks again."""
     if not cfg.get("sync_first", True):
         return "Gmail sync turned off (data/digest.json)"
-    if bot_busy():
-        return "Gmail sync skipped — another Hiko run was using the browser (statuses as of its last sync)"
-    import email_tracker
-    with db.connect() as c:
-        last = c.execute("SELECT MAX(processed_at) FROM email_outcomes").fetchone()[0]
-    days = email_tracker.first_run_days()
-    if last:
-        gap = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() / 86400
-        days = max(3, min(14, int(gap) + 2))
+    import email_tracker, mail_check
     try:
-        st = await email_tracker.sync_standalone(days, log=lambda m: log(m if not m.startswith("[mail] #") else "[mail] status change"))
-        return (f"Gmail synced at {datetime.now(db.LOCAL_TZ):%-I:%M %p} (last {days} days: {st['emails']} application emails read, "
+        st = await email_tracker.sync_standalone(log=lambda m: log(m if not m.startswith("[mail] #") else "[mail] status change"),
+                                                 trigger="digest", wait=300)
+        return (f"Gmail synced at {datetime.now(db.LOCAL_TZ):%-I:%M %p} ({st['emails']} application emails read, "
                 f"{st['changed']} status change(s))")
+    except mail_check.MailCheckBusy:
+        return "Gmail sync skipped — an email check was still running (statuses as of its result)"
     except Exception as e:
         return f"Gmail sync failed ({type(e).__name__}: {str(e)[:120]}) — statuses as of the last successful sync"
 

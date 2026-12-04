@@ -17,6 +17,7 @@ TAILOR_MIN_SCORE = 1.0       # below this (and no matched skill) the fit is "amb
 LOG_DIR = ROOT / "logs"
 SCREENSHOT_DIR = LOG_DIR / "screenshots"
 BROWSER_PROFILE_DIR = ROOT / "browser_session"  # persistent Chrome profile (jobright / Google / LinkedIn logins live here)
+MAIL_PROFILE_DIR = ROOT / "browser_session_mail"  # separate Chrome profile used only by email/status checks (Gmail login)
 BROWSER_CHANNEL = "chrome"   # use installed Google Chrome (Google blocks sign-in from bundled Chromium); "" = bundled Chromium
 
 # --- Source -----------------------------------------------------------------

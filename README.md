@@ -183,12 +183,14 @@ security add-generic-password -U -s freshman-intern-bot-portal -a your-email@exa
 .venv/bin/python simplify_source.py --dry-run      # Simplify counts + top-ranked roles, writes nothing
 .venv/bin/python applier.py --ids 12,34 --live     # retry specific jobs
 .venv/bin/python applier.py --approve workday      # allow live submits on a site type
-.venv/bin/python email_tracker.py                  # sync outcomes from email
+.venv/bin/python email_tracker.py                  # check email/statuses now (own browser profile: works mid-run)
+.venv/bin/python email_tracker.py --status         # when the last email checks ran and what they found
+.venv/bin/python email_tracker.py --login          # sign the email-check profile in to Gmail (only if auto sign-in fails)
 .venv/bin/python digest.py --preview               # today's digest subject + body (sends nothing)
 .venv/bin/python digest.py --install | --status    # 6:00 AM LaunchAgent / last sends
+.venv/bin/python dashboard.py --install | --status # dashboard LaunchAgent: starts at login, restarts if it dies
 ```
 
-.venv/bin/python dashboard.py --install | --status # dashboard LaunchAgent: starts at login, restarts if it dies
 ## Project layout
 ```
 pipeline.py          scout (intern-list + Simplify) → resolve → filter → apply → email sync
@@ -201,6 +203,7 @@ applier.py           routing, live/dry-run, résumé preparation, Submit + confi
 answers.py           field → answer resolution
 email_tracker.py     Gmail → interview / assessment / rejection outcomes
 digest.py            6:00 AM daily status email (LaunchAgent)
+mail_check.py        on-demand email/status checks: own Chrome profile + lock, recorded in mail_checks
 ats/                 form engine and per-ATS adapters (wizard, workday, icims, oracle, sso, captcha, email codes)
 dashboard.py         FastAPI dashboard (templates/, static/)
 db.py, resumes_db.py SQLite schema, résumé history

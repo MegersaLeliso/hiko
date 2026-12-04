@@ -7,7 +7,9 @@ Only one process can hold the profile at a time.
 """
 import argparse
 import asyncio
+import os
 import random
+from pathlib import Path
 
 from playwright.async_api import BrowserContext, Playwright, async_playwright
 
@@ -32,11 +34,32 @@ async def _desktop_user_agent(pw: Playwright) -> str:
     return _UA
 
 
-async def open_context(pw: Playwright, headless: bool) -> BrowserContext:
-    BROWSER_PROFILE_DIR.mkdir(exist_ok=True)
+def profile_in_use(profile_dir: Path) -> bool:
+    """True while a live Chrome holds this profile (its SingletonLock symlink points at '<host>-<pid>')."""
+    try:
+        target = os.readlink(Path(profile_dir) / "SingletonLock")
+    except OSError:
+        return False
+    try:
+        pid = int(target.rsplit("-", 1)[1])
+    except (IndexError, ValueError):
+        return True                      # unreadable lock: assume someone holds it
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False                     # stale lock left by a crash / reboot
+    except PermissionError:
+        return True
+    return True
+
+
+async def open_context(pw: Playwright, headless: bool, profile_dir: Path | None = None) -> BrowserContext:
+    """profile_dir defaults to the shared application profile; email checks pass their own (MAIL_PROFILE_DIR)."""
+    profile_dir = Path(profile_dir or BROWSER_PROFILE_DIR)
+    profile_dir.mkdir(exist_ok=True)
     extra = {"user_agent": await _desktop_user_agent(pw)} if headless else {}
     ctx = await pw.chromium.launch_persistent_context(
-        str(BROWSER_PROFILE_DIR),
+        str(profile_dir),
         headless=headless,
         channel=BROWSER_CHANNEL or None,   # real Chrome: its own user agent, accepted by Google sign-in
         viewport={"width": 1280, "height": 900},

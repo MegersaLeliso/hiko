@@ -536,7 +536,7 @@ async def sync_email_status(pw, log):
     """After a run: update interview / assessment / rejection status from Gmail (never fails the run)."""
     try:
         import email_tracker
-        await email_tracker.sync_standalone(email_tracker.first_run_days(), log=log, pw=pw)
+        await email_tracker.sync_standalone(log=log, pw=pw, trigger="after-run")
     except Exception as e:
         log(f"[mail] status sync skipped: {type(e).__name__}: {str(e)[:150]}")
 

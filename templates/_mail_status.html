@@ -1,0 +1,14 @@
+{# Email/status check indicator: polls every 3 s while a check runs, then shows the result once #}
+{% if running %}
+<span id="mail-status" class="text-sm text-emerald-600" hx-get="/partials/mail-status?was_running=1" hx-trigger="every 3s" hx-swap="outerHTML">
+  Checking Gmail…</span>
+{% else %}
+<span id="mail-status" class="text-sm meta">
+  {% if not last %}No email check yet
+  {% elif last.status == 'ok' %}Last email check {{ last_when }} · {{ last.emails or 0 }} read, {{ last.changed or 0 }} change{{ '' if last.changed == 1 else 's' }}
+    {% if last.changed and request.query_params.get('was_running') %} · <a href="/" class="underline">reload to see them</a>{% endif %}
+  {% else %}<span class="text-amber-600" title="{{ last.note or '' }}">Last email check {{ last_when }} {{ last.status }}{% if last.note %}: {{ last.note[:90] }}{% endif %}</span>
+    {% if ok_when %} · last successful {{ ok_when }}{% endif %}
+  {% endif %}
+</span>
+{% endif %}
