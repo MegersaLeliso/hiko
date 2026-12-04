@@ -329,7 +329,8 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
         j["shot"] = shot.name if shot.exists() else None
     return templates.TemplateResponse(request, "_table.html", {
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
-        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode()})
+        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(),
+        "untracked": _untracked_invites() if name == "applied" else []})
 
 
 @app.post("/jobs/{job_id}/outcome", response_class=HTMLResponse)
@@ -345,6 +346,14 @@ def set_outcome(request: Request, job_id: int, outcome: str = Form(...)):
 
 
 MAIL_LOG = LOG_DIR / "mail_check.log"
+
+
+def _untracked_invites() -> list[dict]:
+    import email_tracker
+    try:
+        return email_tracker.untracked_invites(14)
+    except Exception:
+        return []
 
 
 def mail_status_ctx() -> dict:

@@ -38,6 +38,7 @@ ATS_DOMAINS = ("myworkday.com", "greenhouse.io", "greenhouse-mail.io", "lever.co
                "applytojob.com", "breezy.hr", "pinpointhq.com", "goodtime.io", "calendly.com", "hackerearth.com", "pymetrics.com",
                "byteboard.dev", "modernhire.com", "harver.com")
 RANK = {"waiting": 0, "rejected": 1, "assessment": 2, "interview": 3}
+LEGAL_SUFFIXES = {"inc", "llc", "ltd", "corp", "corporation", "co", "company"}
 STOP_WORDS = {"inc", "llc", "ltd", "corp", "corporation", "co", "company", "group", "the", "and", "of", "technologies",
               "technology", "holdings", "international", "usa", "us", "na", "north", "america", "services", "systems"}
 
@@ -97,11 +98,43 @@ def classify(subject: str, body: str) -> str | None:
     if REJECT_RX.search(text):
         return "rejected"
     receipt = bool(RECEIPT_RX.search(subject) or RECEIPT_RX.search(body[:400]))
-    if ASSESS_RX.search(text) and (not receipt or STRONG_ASSESS_RX.search(text)):
+    # a subject that itself announces the next step ("your first-round interview for …") outweighs a "thank you
+    # for applying" line in the body; a receipt SUBJECT ("Application received …") never does
+    subj_step = not RECEIPT_RX.search(subject)
+    if ASSESS_RX.search(text) and (not receipt or STRONG_ASSESS_RX.search(text) or (subj_step and ASSESS_RX.search(subject))):
         return "assessment"
-    if INTERVIEW_RX.search(text) and (not receipt or STRONG_INTERVIEW_RX.search(text)):
+    if INTERVIEW_RX.search(text) and (not receipt or STRONG_INTERVIEW_RX.search(text) or (subj_step and INTERVIEW_RX.search(subject))):
         return "interview"
     return None
+
+
+def looks_like_invite(subject: str, snippet: str) -> bool:
+    """Subject + preview alone read like an interview / assessment invite (worth opening even if no company matched)."""
+    return classify(subject, snippet or "") in ("interview", "assessment")
+
+
+INVITE_COMPANY_RXS = (re.compile(r"^(.+?) (?:has )?invited you to", re.I),
+                      re.compile(r"\binterview (?:for .+? )?(?:at|with) (.+?)\s*[.!]?$", re.I),
+                      re.compile(r"\b(?:at|with|from) ([A-Z][\w&.\- ]{1,40}?)\s*[.!]?$"))
+
+
+def guess_company(subject: str) -> str:
+    """Best-effort company name from an invite subject ('Acme Inc. invited you to interview ...' -> 'Acme Inc.')."""
+    for rx in INVITE_COMPANY_RXS:
+        m = rx.search(subject or "")
+        if m and 2 <= len(m.group(1).strip()) <= 60:
+            return m.group(1).strip().rstrip(",")
+    return "Unknown company"
+
+
+def untracked_invites(days: int = 14) -> list[dict]:
+    """Interview / assessment emails that no tracked application matched (newest first)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    with db.connect() as c:
+        rows = c.execute("SELECT outcome, subject, mail_date, processed_at FROM email_outcomes WHERE job_ids='[]' "
+                         "AND outcome IN ('interview','assessment') AND processed_at > ? ORDER BY processed_at DESC", (since,))
+        return [{"outcome": o, "subject": subj or "", "when": d or "", "company": guess_company(subj or "")}
+                for o, subj, d, _ in rows]
 
 
 # --- matching mail -> applied jobs ----------------------------------------------------------------------------
@@ -116,7 +149,23 @@ def company_terms(company: str) -> list[str]:
     terms = []
     if words:
         terms.append(" ".join(words))       # 'Copart Technology' -> 'copart' (stop words removed)
+    full = [w for w in n.split() if w not in LEGAL_SUFFIXES]
+    if len(full) > 1:
+        terms.append("".join(full))         # 'Acme Labs Inc' -> 'acmelabs' (matches 'AcmeLabs')
     return [t for t in dict.fromkeys(terms) if len(t) >= 3]
+
+
+def _hay(text: str) -> str:
+    """Normalized text padded with spaces, plus every 2-3 word run written without spaces, so a one-word company
+    name ('AcmeLabs') also matches 'Acme Labs' (only used for names of 6+ letters, see match_jobs)."""
+    words = _norm(text).split()
+    joined = ["".join(words[i:i + k]) for k in (2, 3) for i in range(len(words) - k + 1)]
+    return " " + " ".join(words) + " | " + " ".join(joined) + " "
+
+
+def _term_in(term: str, hay: str) -> bool:
+    main, _, joined = hay.partition(" | ")
+    return f" {term} " in main + " " or (len(term) >= 6 and " " not in term and f" {term} " in " " + joined)
 
 
 def applied_jobs() -> list[dict]:
@@ -134,12 +183,12 @@ def _title_words(title: str) -> set[str]:
 
 def match_jobs(sender: str, subject: str, body: str, jobs: list[dict]) -> tuple[list[dict], bool]:
     """Jobs this email is about, and whether the role itself was identified (vs. company only)."""
-    hay = " " + _norm(f"{sender} {subject} {body[:4000]}") + " "
+    hay = _hay(f"{sender} {subject} {body[:4000]}")
     by_co: dict[str, list[dict]] = {}
     best_len = 0
     for j in jobs:
         for t in company_terms(j["company"]):
-            if f" {t} " in hay:
+            if _term_in(t, hay):
                 by_co.setdefault(j["company"], []).append(j)
                 best_len = max(best_len, len(t))
                 break
@@ -147,8 +196,8 @@ def match_jobs(sender: str, subject: str, body: str, jobs: list[dict]) -> tuple[
         return [], False
     # several companies mentioned (e.g. a job-board digest): keep the one whose name is longest / in the sender
     if len(by_co) > 1:
-        snd = " " + _norm(sender) + " "
-        in_sender = [c for c in by_co if any(f" {t} " in snd for t in company_terms(c))]
+        snd = _hay(sender)
+        in_sender = [c for c in by_co if any(_term_in(t, snd) for t in company_terms(c))]
         keep = in_sender or [max(by_co, key=lambda c: max(len(t) for t in company_terms(c)))]
         by_co = {c: by_co[c] for c in keep[:1]}
     cands = next(iter(by_co.values()))
@@ -305,12 +354,14 @@ def apply_outcome(job: dict, outcome: str, note: str, role_known: bool, mail_dt:
 async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
     db.init_db()
     jobs = applied_jobs()
-    stats = {"emails": 0, "changed": 0, "receipts": 0, "unmatched": 0}
+    stats = {"emails": 0, "changed": 0, "receipts": 0, "unmatched": 0, "untracked": 0}
     if not jobs:
         log("[mail] no submitted applications to track")
         return stats
     with db.connect() as c:
-        done = {r[0] for r in c.execute("SELECT msg_key FROM email_outcomes")}
+        # threads skipped earlier as unrelated whose subject reads like an invite are looked at again (one time)
+        done = {k for k, ids, o, subj in c.execute("SELECT msg_key, job_ids, outcome, subject FROM email_outcomes")
+                if not (o == "ignored" and ids in (None, "", "[]") and looks_like_invite(subj or "", ""))}
     tab = await ctx.new_page()
     try:
         seen: dict[str, tuple[str, dict]] = {}
@@ -325,7 +376,7 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
             head = f"{r['sender']} {r['subject']} {r['snippet']}"
             pre, _ = match_jobs(r["sender"], r["subject"], r["snippet"], jobs)
             ats_mail = any(d.split(".")[0] in r["sender"].lower() for d in ATS_DOMAINS)
-            if not pre and not ats_mail:
+            if not pre and not ats_mail and not looks_like_invite(r["subject"], r["snippet"]):
                 stats["unmatched"] += 1
                 _remember(r, [], "ignored", dry)
                 continue
@@ -334,8 +385,16 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
             hits, role_known = match_jobs(r["sender"], r["subject"], body, jobs)
             mail_dt = _parse_mail_date(r["date"])
             hits = [j for j in hits if not mail_dt or not _applied_dt(j) or mail_dt >= _applied_dt(j) - timedelta(hours=12)]
-            outcome = classify(r["subject"], body) if hits else None
+            outcome = classify(r["subject"], body)
+            if not hits and outcome in ("interview", "assessment"):
+                # an invite for something no tracked application matches (applied elsewhere / company name differs):
+                # never dropped — recorded without a job and shown on the dashboard + in the digest
+                stats["untracked"] += 1
+                log(f"[mail] {outcome} email not linked to a tracked application: “{r['subject'][:90]}”")
+                _remember(r, [], outcome, dry)
+                continue
             if not hits:
+                outcome = None
                 stats["unmatched"] += 1
             elif outcome is None:
                 stats["receipts"] += 1
@@ -348,7 +407,7 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
     finally:
         await tab.close()
     log(f"[mail] done: {stats['emails']} opened, {stats['changed']} status change(s), {stats['receipts']} receipts kept "
-        f"as waiting, {stats['unmatched']} unrelated")
+        f"as waiting, {stats['untracked']} invite(s) not linked to an application, {stats['unmatched']} unrelated")
     return stats
 
 
