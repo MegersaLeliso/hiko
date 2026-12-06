@@ -1,22 +1,57 @@
 # Hiko
 
-**Find · Apply · Grow.** A local, human-in-the-loop internship application pipeline built with Python,
-Playwright and SQLite.
+**Find · Apply · Grow.** A local, human-in-the-loop internship application pipeline for college students, built
+with Python, Playwright, FastAPI and SQLite.
 
-Hiko discovers new internship listings, rejects roles the candidate is not eligible for, builds a **tailored
-one-page résumé for each application**, fills and submits forms on common applicant-tracking systems, and
-**escalates anything it cannot handle safely to a "Needs Me" queue instead of guessing**. Every listing is one
-row in a SQLite database, so runs can stop and resume at any point and every decision is auditable.
+## Overview
+
+Hiko finds new internship listings, drops the ones the student is not eligible for, builds a **tailored one-page
+résumé for each application**, fills and submits forms on common applicant-tracking systems, and tracks what
+happens next from the student's email. Its goal is fewer, correct applications rather than volume: anything it
+cannot answer safely goes to a **Needs Me** queue instead of being guessed.
+
+Hiko is built around an early-career student's real constraints:
+
+* **Class year.** The filter reads each job description for graduation-year and class-standing requirements
+  ("junior or senior standing", "rising seniors", "class of 2027") and keeps roles open to freshmen, underclassmen
+  or all years. Freshman-targeted programs rank higher. Today's rules are tuned for a freshman profile.
+* **Domestic or international.** The profile records citizenship and work authorization. For an `F-1` student it
+  answers CPT/OPT questions from the profile, and the filter rejects listings that require citizenship or
+  clearance or say they do not accept CPT/OPT/F-1. A visa or work-authorization question without an approved
+  answer always goes to Needs Me.
+* **Answer provenance.** Every form answer comes from the profile, a rule the student approved, or a small set of
+  guarded low-risk predictions, and the applier logs where each answer came from. The résumé tailor only
+  selects and reorders approved bullets; it never writes new text.
+* **Needs Me vs. Applied.** The dashboard has two main tabs. **Needs Me** holds every job waiting on the student,
+  with the exact blocking question. **Applied** holds confirmed submissions and their outcomes (waiting,
+  assessment, interview, rejected).
 
 ```
 intern-list ─┐                                  ┌─► tailored résumé (PDF + DOCX, verified)
              ├─► dedupe ─► eligibility filter ──┤
-Simplify ────┘   + rank    (job description)    └─► Playwright form engine ──┬─► confirmed submission
+Simplify ────┘   + rank    (job description)    └─► Playwright form engine ──┬─► confirmed submission ─► Applied
                                                                              └─► Needs Me (human review)
             all state in data/jobs.db (SQLite) · dashboard at http://127.0.0.1:8000
 ```
 
-## 1. Job discovery & filtering
+## Key features
+
+* **Student profile.** `data/profile.json` (personal details, education and class standing, work authorization,
+  EEO choices, form preferences) and `data/candidate.json` (verified skills, projects and approved bullets) are
+  made from the `*.example.json` templates. All form answers and résumés come from these two files.
+* **Two job sources**: intern-list.com and the SimplifyJobs Summer 2027 list, deduplicated and ranked.
+* **Eligibility filter** that quotes the sentence behind every rejection, with a dashboard override.
+* **Tailored, verified résumés**: one page, truth-checked against `candidate.json`, never uploaded if verification fails.
+* **Needs Me queue** with filter chips (Questions, Sign-in/CAPTCHA, Visa/Auth, Other), Retry, ✓ Applied and Dismiss.
+* **Application tracking**: Gmail is read for interview, assessment and rejection emails; a 6:00 AM daily digest
+  summarizes them.
+* **Dry-run vs. Live**: a dashboard switch, live submits only on approved site types, a daily cap, and duplicate-role detection.
+* **Supported sites**: Greenhouse, Lever, Ashby, Workday, iCIMS, UKG, Oracle Recruiting Cloud, SuccessFactors and
+  generic multi-page portals. LinkedIn Easy Apply is intentionally not automated.
+
+## How it works
+
+### Job discovery & filtering
 
 | Stage | Module | What happens | Status |
 |---|---|---|---|
@@ -36,7 +71,7 @@ Simplify ────┘   + rank    (job description)    └─► Playwright f
 * **How it decides:** rules are negation-aware, and every rejection quotes the sentence that caused it.
 * **Duplicates:** the applier also refuses to apply to the same company + role twice.
 
-## 2. Tailored résumé generation
+### Tailored résumé generation
 
 Modules: `tailor.py` (plan), `resume_render.py` (render + verify), `resumes_db.py` (history). The source of truth
 is `data/candidate.json`, made from `data/candidate.example.json` and git-ignored. It holds verified skills
@@ -89,7 +124,7 @@ résumé "⋯" menu on the dashboard.
 .venv/bin/python resume_render.py --job 42 57     # build + verify for specific jobs
 ```
 
-## 3. Execution, triage & the dashboard
+### Execution, triage & the dashboard
 
 **Dry-run vs. Live:**
 * **Dry-run** fills every form but never submits. The job becomes `DRY_RUN_READY` with a screenshot.
@@ -154,7 +189,29 @@ overlaps another bot process.
 generic multi-page portals (`ats/wizard.py`); "Continue with Google" SSO; emailed verification codes. LinkedIn
 Easy Apply is intentionally not automated.
 
-## Setup
+## Data privacy & local storage
+
+Hiko runs entirely on the student's Mac. The dashboard listens only on `127.0.0.1`, and there is no hosted
+server or account system. Hiko currently serves **one student per checkout**.
+
+Personal data stays out of Git because `.gitignore` is an **allowlist**: it ignores everything at the top level
+and re-includes only source code, templates, tests, docs and the two `*.example.json` templates. A denylist then
+applies everywhere on top of that. Never committed:
+
+| Path | Contents |
+|---|---|
+| `data/profile.json`, `data/candidate.json` | the student's profile and verified résumé content |
+| `data/jobs.db`, any `*.db` / `*.sqlite*` | the SQLite application database |
+| `data/*.json`, `data/cache/` | dashboard mode, approved sites, digest settings, source cache |
+| `resumes/` | master résumé and every generated PDF/DOCX |
+| `browser_session/`, `browser_session_mail/` | Chrome profiles with the student's logins |
+| `logs/`, screenshots | run logs and form screenshots |
+| `.env*`, `credentials*.json`, `token*.json`, `cookies*.json`, `*.pem`, `*.key` | secrets |
+
+Portal and SMTP passwords are stored in the macOS Keychain, never in files. Before pushing, `git status` should
+list only source files.
+
+## Getting started
 
 ```bash
 uv venv --python 3.12 .venv && uv pip install --python .venv -r requirements.txt
@@ -172,13 +229,13 @@ security add-generic-password -U -s freshman-intern-bot-portal -a your-email@exa
 **Never commit** `data/profile.json`, `data/candidate.json`, `data/jobs.db`, `data/cache/`, `resumes/`,
 `browser_session/` or `logs/`. They hold personal data and are git-ignored (the `.gitignore` is an allowlist).
 
-## Usage
+## Running Hiko & the tests
 
 ```bash
 ./run.sh              # live run: scout → filter → apply (approved sites only, capped per day)
 ./run.sh dry-run      # fill forms but never submit
 ./run.sh dashboard    # http://127.0.0.1:8000
-./run.sh test         # filter, tailoring, Simplify, form-answer and digest tests
+./run.sh test         # full test suite (filter, tailoring, Simplify, form answers, digest, email checks)
 
 .venv/bin/python simplify_source.py --dry-run      # Simplify counts + top-ranked roles, writes nothing
 .venv/bin/python applier.py --ids 12,34 --live     # retry specific jobs
@@ -190,6 +247,9 @@ security add-generic-password -U -s freshman-intern-bot-portal -a your-email@exa
 .venv/bin/python digest.py --install | --status    # 6:00 AM LaunchAgent / last sends
 .venv/bin/python dashboard.py --install | --status # dashboard LaunchAgent: starts at login, restarts if it dies
 ```
+
+`./run.sh test` runs every file in `tests/` with the project's virtualenv. Database tests use a temporary SQLite
+file and Gmail is stubbed, so the suite never touches `data/jobs.db`, your mailbox or any job site. Run them before every commit.
 
 ## Project layout
 ```
@@ -208,5 +268,5 @@ ats/                 form engine and per-ATS adapters (wizard, workday, icims, o
 dashboard.py         FastAPI dashboard (templates/, static/)
 db.py, resumes_db.py SQLite schema, résumé history
 config.py            settings (sources, windows, caps, TAILOR_MODE, headless, approved sites)
-tests/               test_filter.py, test_tailor.py, test_simplify.py, test_sms_phone.py, test_form_prefs.py, test_digest.py
+tests/               filter, tailor, simplify, sms_phone, form_prefs, digest, mail_check, email_matching tests
 ```
