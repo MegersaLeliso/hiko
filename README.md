@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Hiko — Student Internship Application &amp; Tracking Copilot" width="100%">
+</p>
+
 # Hiko
 
 **Find · Apply · Grow.** A local, human-in-the-loop internship application pipeline for college students, built

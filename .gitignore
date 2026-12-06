@@ -13,6 +13,7 @@
 !/static/
 !/tests/
 !/data/
+!/assets/
 /data/*
 !/data/profile.example.json
 !/data/candidate.example.json
@@ -56,6 +57,7 @@ logs/
 *.out
 screenshots/
 *.png
+!/assets/banner.png
 *.jpg
 *.jpeg
 *.gif
