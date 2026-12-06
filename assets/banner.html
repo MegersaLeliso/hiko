@@ -1,47 +1,44 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Hiko banner</title><style>
+/* Source for assets/banner.png: 1280x420 CSS px, rendered at 2x. Strictly black and white. */
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:1280px;height:420px;overflow:hidden}
-body{font-family:-apple-system,"SF Pro Display","Helvetica Neue",Arial,sans-serif;color:#f5efe9;
- background:radial-gradient(ellipse 60% 90% at 88% 15%,rgba(255,122,26,.20),transparent 60%),
- radial-gradient(ellipse 45% 70% at 4% 110%,rgba(255,122,26,.10),transparent 60%),
- linear-gradient(135deg,#141110 0%,#0e0c0b 70%);position:relative}
-.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);
- background-size:40px 40px;-webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 55%,#000 100%)}
-.bar{position:absolute;left:0;top:0;bottom:0;width:8px;background:linear-gradient(#ff9142,#ff7a1a 60%,#c2410c)}
-.wrap{position:absolute;left:96px;top:0;bottom:0;right:420px;display:flex;flex-direction:column;justify-content:center}
-.eyebrow{display:flex;align-items:center;gap:12px;font-size:15px;font-weight:700;letter-spacing:.32em;color:#ff9142;text-transform:uppercase}
-.eyebrow i{display:block;width:34px;height:2px;background:#ff7a1a}
-h1{margin-top:18px;display:flex;align-items:center;gap:30px;font-size:124px;font-weight:900;letter-spacing:.14em;line-height:1;color:#fff}
-h1 .mark{flex:none;width:58px;height:58px;border:13px solid #ff7a1a;border-radius:10px;transform:rotate(45deg)}
-.sub{margin-top:22px;font-size:27px;font-weight:500;color:#e9dfd6;letter-spacing:.01em}
-.sub b{color:#ff9142;font-weight:700}
-.chips{margin-top:30px;display:flex;gap:12px;flex-wrap:nowrap}
-.chip{display:flex;align-items:center;gap:9px;padding:10px 16px;border:1.5px solid rgba(255,122,26,.55);border-radius:999px;background:rgba(255,122,26,.08);
- font-size:14px;font-weight:700;letter-spacing:.12em;color:#fbe9dc;white-space:nowrap}
-.chip::before{content:"";width:7px;height:7px;background:#ff7a1a;transform:rotate(45deg)}
-/* right-side motif: a stack of application cards */
-.cards{position:absolute;right:70px;top:62px;width:300px}
-.card{position:relative;height:74px;margin-bottom:14px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);
- display:flex;align-items:center;gap:16px;padding:0 20px}
-.card .dot{flex:none;width:12px;height:12px;border-radius:50%}
-.card .l{flex:1}.card .l span{display:block;height:9px;border-radius:5px;background:rgba(255,255,255,.18)}
-.card .l span+span{margin-top:9px;width:58%;background:rgba(255,255,255,.09)}
-.card .tag{flex:none;font-size:12px;font-weight:800;letter-spacing:.14em;padding:6px 10px;border-radius:7px}
-.t1 .dot{background:#ff7a1a}.t1 .tag{color:#0e0c0b;background:#ff7a1a}
-.t2 .dot{background:#34d399}.t2 .tag{color:#34d399;background:rgba(52,211,153,.12)}
-.t3 .dot{background:#8a8079}.t3 .tag{color:#d7cdc5;background:rgba(255,255,255,.08)}
-.t2{margin-left:-26px;margin-right:26px}.t3{opacity:.75}
+body{font-family:-apple-system,"SF Pro Display","Helvetica Neue",Arial,sans-serif;color:#fff;background:#050505;position:relative}
+.grid{position:absolute;inset:0;background-image:linear-gradient(#141414 1px,transparent 1px),linear-gradient(90deg,#141414 1px,transparent 1px);
+ background-size:40px 40px;-webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 60%,#000 100%)}
+.frame{position:absolute;inset:18px;border:1px solid #2a2a2a}
+.corner{position:absolute;width:14px;height:14px;border-color:#fff;border-style:solid}
+.c1{left:18px;top:18px;border-width:2px 0 0 2px}.c2{right:18px;top:18px;border-width:2px 2px 0 0}
+.c3{left:18px;bottom:18px;border-width:0 0 2px 2px}.c4{right:18px;bottom:18px;border-width:0 2px 2px 0}
+.wrap{position:absolute;left:92px;top:0;bottom:0;right:430px;display:flex;flex-direction:column;justify-content:center}
+.eyebrow{display:flex;align-items:center;gap:14px;font-size:14px;font-weight:700;letter-spacing:.36em;color:#fff}
+.eyebrow i{display:block;width:36px;height:2px;background:#fff}
+h1{margin-top:16px;display:flex;align-items:center;gap:30px;font-size:128px;font-weight:900;letter-spacing:.14em;line-height:1.2;color:#fff}
+h1 .mark{flex:none;width:56px;height:56px;border:12px solid #fff;border-radius:8px;transform:rotate(45deg)}
+.rule{margin-top:22px;width:706px;height:1px;background:#3a3a3a}
+.sub{margin-top:18px;font-size:19px;font-weight:600;letter-spacing:.16em;color:#fff;white-space:nowrap}
+.tags{margin-top:22px;display:flex;gap:26px;font-family:"SF Mono",Menlo,Consolas,monospace;font-size:14px;font-weight:600;letter-spacing:.06em;color:#fff;white-space:nowrap}
+.tags span b{font-weight:400;color:#8c8c8c}
+.cards{position:absolute;right:76px;top:66px;width:300px}
+.card{height:76px;margin-bottom:14px;border:1px solid #fff;background:#000;display:flex;align-items:center;gap:16px;padding:0 18px}
+.card .box{flex:none;width:14px;height:14px;border:2px solid #fff}
+.card .l{flex:1}.card .l span{display:block;height:8px;background:#fff}
+.card .l span+span{margin-top:9px;width:55%;background:#5a5a5a}
+.card .tag{flex:none;font-family:"SF Mono",Menlo,Consolas,monospace;font-size:11px;font-weight:700;letter-spacing:.1em;padding:6px 8px;border:1px solid #fff}
+.t1 .box{background:#fff}.t1 .tag{background:#fff;color:#000}
+.t2{margin-left:-28px;margin-right:28px}.t2 .tag{color:#fff}
+.t3{border-color:#5a5a5a}.t3 .box,.t3 .tag{border-color:#8c8c8c;color:#bdbdbd}.t3 .l span{background:#8c8c8c}.t3 .l span+span{background:#3a3a3a}
 </style></head><body>
-<div class="grid"></div><div class="bar"></div>
+<div class="grid"></div><div class="frame"></div><div class="corner c1"></div><div class="corner c2"></div><div class="corner c3"></div><div class="corner c4"></div>
 <div class="wrap" id="left">
- <div class="eyebrow"><i></i>Find · Apply · Grow</div>
- <h1><span class="mark"></span><span id="title">HIKO</span></h1>
- <div class="sub" id="sub">Student Internship Application <b>&amp;</b> Tracking Copilot</div>
- <div class="chips" id="chips"><div class="chip">CLASS-YEAR &amp; F-1 AWARE</div><div class="chip">NEEDS ME TRIAGE</div><div class="chip">DRY-RUN &amp; LIVE</div></div>
+ <div class="eyebrow"><i></i>FIND · APPLY · GROW</div>
+ <h1><span class="mark"></span><span>HIKO</span></h1>
+ <div class="rule"></div>
+ <div class="sub">STUDENT INTERNSHIP APPLICATION &amp; TRACKING COPILOT</div>
+ <div class="tags"><span><b>[</b> CLASS-YEAR &amp; F-1 AWARE <b>]</b></span><span><b>[</b> NEEDS ME TRIAGE <b>]</b></span><span><b>[</b> DRY-RUN &amp; LIVE <b>]</b></span></div>
 </div>
 <div class="cards" id="cards">
- <div class="card t1"><span class="dot"></span><div class="l"><span></span><span></span></div><span class="tag">NEEDS ME</span></div>
- <div class="card t2"><span class="dot"></span><div class="l"><span></span><span></span></div><span class="tag">INTERVIEW</span></div>
- <div class="card t3"><span class="dot"></span><div class="l"><span></span><span></span></div><span class="tag">APPLIED</span></div>
+ <div class="card t1"><span class="box"></span><div class="l"><span></span><span></span></div><span class="tag">NEEDS ME</span></div>
+ <div class="card t2"><span class="box"></span><div class="l"><span></span><span></span></div><span class="tag">INTERVIEW</span></div>
+ <div class="card t3"><span class="box"></span><div class="l"><span></span><span></span></div><span class="tag">APPLIED</span></div>
 </div>
 </body></html>
