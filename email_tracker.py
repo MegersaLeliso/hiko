@@ -1,15 +1,22 @@
 """Application Status Tracker: reads your Gmail (same logged-in browser profile as ats/email_verify.py, no OAuth)
 and sets each submitted job's outcome: waiting / assessment / interview / rejected.
 
-    python email_tracker.py            # routine run: mail from the last 3 days
+    python email_tracker.py            # check now (covers the gap since the last check: 3-14 days)
     python email_tracker.py --days 14  # backfill
     python email_tracker.py --dry      # classify and print, change nothing
+    python email_tracker.py --status   # when the last checks ran and what they found
+    python email_tracker.py --login    # sign the email-check browser profile in to Gmail (rarely needed)
+
+Checks run in their own browser profile (see mail_check.py), so they work at any time — also while an application
+run or the digest is using the main browser — and never block those.
 
 Only emails that match a company you applied to (or come from an ATS domain) are opened. Each Gmail thread is
 classified once (table email_outcomes), so a status you set by hand on the dashboard sticks until a NEW email
 about that job arrives. Emails that were unread are marked unread again after reading. Generic "thanks for
 applying" receipts never change a status. Nothing from the mail is logged except subject/date/snippet, which go
 into outcome_note so you can see why a status changed.
+
+Searches cover regular Gmail messages only (never Spam or Trash); SMS and external ATS APIs are not ingested.
 """
 import argparse
 import asyncio
@@ -22,14 +29,18 @@ from urllib.parse import quote
 from playwright.async_api import async_playwright
 
 import db
-from browser import open_context
 from ats.core import Blocked
 from ats.email_verify import GMAIL_URL, SESSION_EXPIRED
 
 ATS_DOMAINS = ("myworkday.com", "greenhouse.io", "greenhouse-mail.io", "lever.co", "ashbyhq.com", "icims.com",
                "oraclecloud.com", "hackerrank.com", "codesignal.com", "hirevue.com", "eightfold.ai", "ukg.net",
-               "ultipro.com", "workablemail.com", "smartrecruiters.com", "codility.com", "shl.com")
+               "ultipro.com", "workablemail.com", "smartrecruiters.com", "codility.com", "shl.com",
+               # added 2026-12-02: more ATS / scheduling / assessment senders (matched on the first label, e.g. "jobvite")
+               "jobvite.com", "taleo.net", "successfactors.com", "avature.net", "paradox.ai", "rippling.com", "bamboohr.com",
+               "applytojob.com", "breezy.hr", "pinpointhq.com", "goodtime.io", "calendly.com", "hackerearth.com", "pymetrics.com",
+               "byteboard.dev", "modernhire.com", "harver.com", "theinterviews.ai")
 RANK = {"waiting": 0, "rejected": 1, "assessment": 2, "interview": 3}
+LEGAL_SUFFIXES = {"inc", "llc", "ltd", "corp", "corporation", "co", "company"}
 STOP_WORDS = {"inc", "llc", "ltd", "corp", "corporation", "co", "company", "group", "the", "and", "of", "technologies",
               "technology", "holdings", "international", "usa", "us", "na", "north", "america", "services", "systems"}
 
@@ -43,13 +54,16 @@ REJECT_RX = re.compile(
     r"(role|position|requisition) (has been|is now|was) (closed|cancell?ed)|not able to offer you|unable to offer you|"
     r"not (a|the right) (match|fit) at this time", re.I)
 ASSESS_RX = re.compile(
-    r"hackerrank|codesignal|codility|hirevue|\bshl\b|coderbyte|karat|testgorilla|"
+    r"hackerrank|codesignal|codility|hirevue|\bshl\b|coderbyte|karat|testgorilla|hackerearth|pymetrics|byteboard|"
+    r"modern ?hire|harver|\bmettl\b|imocha|testdome|qualified\.io|criteria (corp|cognitive)|"
     r"online assessment|\bOA\b|coding (challenge|assessment|test|exercise)|technical (assessment|challenge)|"
     r"take[- ]home|(complete|take|finish) (an?|the|your|this) [\w\s-]{0,30}?(assessment|challenge|test)|"
     r"assessment (invitation|invite|link)|invit\w+ (you )?to (complete|take)", re.I)
 INTERVIEW_RX = re.compile(
     r"\binterview(s|ing)?\b.{0,60}\b(schedul|invit|availab|time slot|book)|(schedul|invit|book)\w*.{0,40}\binterview|"
     r"phone screen|recruiter (call|screen|chat)|technical interview|goodtime|calendly|"
+    r"interview (request|invitation|confirmation|confirmed)|superday|"
+    r"(first|second|final|1st|2nd|next)[- ]round interview|(video|virtual|zoom|teams|onsite|on-site) interview\b|"
     r"(move|moving|advance) (you )?(forward )?to the next (step|round|stage)|next round|"
     r"(would|'d) (like|love) to (speak|chat|talk|meet|connect) with you|share (your|some) availability|"
     r"select a time|pick a time", re.I)
@@ -71,7 +85,8 @@ def _factual(text: str) -> str:
     parts = re.split(r"(?<=[.!?])\s+|\n+", text)
     return "\n".join(p for p in parts if not HYPOTHETICAL_RX.search(p))
 STRONG_INTERVIEW_RX = re.compile(r"goodtime|calendly|schedule (your|an|a) (interview|call|time)|select a time|"
-                                 r"share (your|some) availability|invite you to (an? )?interview", re.I)
+                                 r"share (your|some) availability|invite you to (an? )?interview|"
+                                 r"interview (invitation|confirmation|confirmed)|superday", re.I)
 NOT_STATUS_RX = re.compile(r"verification code|one[- ]time pass|confirm your (identity|email)|reset your password|"
                            r"activate your account|job alert|jobs? (you might|recommended|for you)|newsletter|webinar", re.I)
 
@@ -85,11 +100,43 @@ def classify(subject: str, body: str) -> str | None:
     if REJECT_RX.search(text):
         return "rejected"
     receipt = bool(RECEIPT_RX.search(subject) or RECEIPT_RX.search(body[:400]))
-    if ASSESS_RX.search(text) and (not receipt or STRONG_ASSESS_RX.search(text)):
+    # a subject that itself announces the next step ("your first-round interview for …") outweighs a "thank you
+    # for applying" line in the body; a receipt SUBJECT ("Application received …") never does
+    subj_step = not RECEIPT_RX.search(subject)
+    if ASSESS_RX.search(text) and (not receipt or STRONG_ASSESS_RX.search(text) or (subj_step and ASSESS_RX.search(subject))):
         return "assessment"
-    if INTERVIEW_RX.search(text) and (not receipt or STRONG_INTERVIEW_RX.search(text)):
+    if INTERVIEW_RX.search(text) and (not receipt or STRONG_INTERVIEW_RX.search(text) or (subj_step and INTERVIEW_RX.search(subject))):
         return "interview"
     return None
+
+
+def looks_like_invite(subject: str, snippet: str) -> bool:
+    """Subject + preview alone read like an interview / assessment invite (worth opening even if no company matched)."""
+    return classify(subject, snippet or "") in ("interview", "assessment")
+
+
+INVITE_COMPANY_RXS = (re.compile(r"^(.+?) (?:has )?invited you to", re.I),
+                      re.compile(r"\binterview (?:for .+? )?(?:at|with) (.+?)\s*[.!]?$", re.I),
+                      re.compile(r"\b(?:at|with|from) ([A-Z][\w&.\- ]{1,40}?)\s*[.!]?$"))
+
+
+def guess_company(subject: str) -> str:
+    """Best-effort company name from an invite subject ('Acme Inc. invited you to interview ...' -> 'Acme Inc.')."""
+    for rx in INVITE_COMPANY_RXS:
+        m = rx.search(subject or "")
+        if m and 2 <= len(m.group(1).strip()) <= 60:
+            return m.group(1).strip().rstrip(",")
+    return "Unknown company"
+
+
+def untracked_invites(days: int = 14) -> list[dict]:
+    """Interview / assessment emails that no tracked application matched (newest first)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    with db.connect() as c:
+        rows = c.execute("SELECT outcome, subject, mail_date, processed_at FROM email_outcomes WHERE job_ids='[]' "
+                         "AND outcome IN ('interview','assessment') AND processed_at > ? ORDER BY processed_at DESC", (since,))
+        return [{"outcome": o, "subject": subj or "", "when": d or "", "company": guess_company(subj or "")}
+                for o, subj, d, _ in rows]
 
 
 # --- matching mail -> applied jobs ----------------------------------------------------------------------------
@@ -99,12 +146,56 @@ def _norm(s: str) -> str:
 
 def company_terms(company: str) -> list[str]:
     """'Genuine Parts Company' -> ['genuine parts']; 'KLA' -> ['kla']. Used as whole-word matches."""
-    n = _norm(re.sub(r"\(.*?\)", "", company or ""))
-    words = [w for w in n.split() if w not in STOP_WORDS]
+    raw = re.sub(r"\(.*?\)", "", company or "")
+    raw = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", raw)
+    n = _norm(raw)
+    all_words = n.split()
+    words = [w for w in all_words if w not in STOP_WORDS]
     terms = []
-    if words:
+    if len(words) > 1 or len(all_words) == 1:
         terms.append(" ".join(words))       # 'Copart Technology' -> 'copart' (stop words removed)
+    full = [w for w in all_words if w not in LEGAL_SUFFIXES]
+    if len(full) > 1:
+        terms.extend((" ".join(full), "".join(full)))
     return [t for t in dict.fromkeys(terms) if len(t) >= 3]
+
+
+def company_alias(company: str) -> str | None:
+    """A first-word alias for a multiword company; callers use it only when unique among tracked companies."""
+    raw = re.sub(r"\(.*?\)", "", company or "")
+    raw = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", raw)
+    all_words = _norm(raw).split()
+    identity = [w for w in all_words if w not in LEGAL_SUFFIXES]
+    words = [w for w in identity if w not in STOP_WORDS]
+    multiword = len(words) > 1 or (bool(words) and words[0] == identity[0] and len(identity) > 1) or \
+        (len(identity) == 1 and len(all_words) > 1)
+    return words[0] if multiword and len(words[0]) >= 4 else None
+
+
+def _company_alias_owners(companies: set[str]) -> dict[str, set[str]]:
+    owners: dict[str, set[str]] = {}
+    for company in companies:
+        terms = company_terms(company)
+        alias = company_alias(company)
+        if alias:
+            terms.append(alias)
+        for term in terms:
+            if " " not in term:
+                owners.setdefault(term, set()).add(company)
+    return owners
+
+
+def _hay(text: str) -> str:
+    """Normalized text padded with spaces, plus every 2-3 word run written without spaces, so a one-word company
+    name ('AcmeLabs') also matches 'Acme Labs' (only used for names of 6+ letters, see match_jobs)."""
+    words = _norm(text).split()
+    joined = ["".join(words[i:i + k]) for k in (2, 3) for i in range(len(words) - k + 1)]
+    return " " + " ".join(words) + " | " + " ".join(joined) + " "
+
+
+def _term_in(term: str, hay: str) -> bool:
+    main, _, joined = hay.partition(" | ")
+    return f" {term} " in main + " " or (len(term) >= 6 and " " not in term and f" {term} " in " " + joined)
 
 
 def applied_jobs() -> list[dict]:
@@ -122,21 +213,40 @@ def _title_words(title: str) -> set[str]:
 
 def match_jobs(sender: str, subject: str, body: str, jobs: list[dict]) -> tuple[list[dict], bool]:
     """Jobs this email is about, and whether the role itself was identified (vs. company only)."""
-    hay = " " + _norm(f"{sender} {subject} {body[:4000]}") + " "
+    hay = _hay(f"{sender} {subject} {body[:4000]}")
     by_co: dict[str, list[dict]] = {}
-    best_len = 0
+    matched_terms: dict[str, set[str]] = {}
     for j in jobs:
         for t in company_terms(j["company"]):
-            if f" {t} " in hay:
+            if _term_in(t, hay):
                 by_co.setdefault(j["company"], []).append(j)
-                best_len = max(best_len, len(t))
+                matched_terms.setdefault(j["company"], set()).add(t)
                 break
+    alias_owners = _company_alias_owners({j["company"] for j in jobs if j.get("company")})
+    for company in list(by_co):
+        strong = any(" " in term or len(alias_owners.get(term, {company})) == 1
+                     for term in matched_terms[company])
+        if not strong:
+            del by_co[company]
+    if not by_co:
+        alias_hits = [(alias, next(iter(companies))) for alias, companies in alias_owners.items()
+                      if len(companies) == 1 and _term_in(alias, hay)]
+        if len(alias_hits) == 1:
+            alias, company = alias_hits[0]
+            candidates = [j for j in jobs if j["company"] == company]
+            if _term_in(alias, _hay(sender)):
+                words = set(_norm(f"{subject} {body[:4000]}").split())
+                scored = sorted(
+                    ((len(_title_words(j["title"]) & words) / max(1, len(_title_words(j["title"]))), j)
+                     for j in candidates), key=lambda x: -x[0])
+                if scored[0][0] >= 0.6 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+                    by_co[company] = [scored[0][1]]
     if not by_co:
         return [], False
     # several companies mentioned (e.g. a job-board digest): keep the one whose name is longest / in the sender
     if len(by_co) > 1:
-        snd = " " + _norm(sender) + " "
-        in_sender = [c for c in by_co if any(f" {t} " in snd for t in company_terms(c))]
+        snd = _hay(sender)
+        in_sender = [c for c in by_co if any(_term_in(t, snd) for t in company_terms(c))]
         keep = in_sender or [max(by_co, key=lambda c: max(len(t) for t in company_terms(c)))]
         by_co = {c: by_co[c] for c in keep[:1]}
     cands = next(iter(by_co.values()))
@@ -248,12 +358,16 @@ async def _read(tab, query: str, row: dict) -> str:
 
 
 def build_queries(jobs: list[dict], days: int) -> list[str]:
-    terms = sorted({t for j in jobs for t in company_terms(j["company"])[:1]})
-    base = f"newer_than:{days}d -from:me -in:sent"  # (-in:chats makes Gmail return nothing)
+    companies = {j["company"] for j in jobs if j.get("company")}
+    aliases = _company_alias_owners(companies)
+    terms = {t for j in jobs for t in company_terms(j["company"])}
+    terms.update(alias for alias, matches in aliases.items() if len(matches) == 1)
+    terms = sorted(terms)
+    base = f"newer_than:{days}d -from:me -in:sent -in:spam -in:trash"  # (-in:chats makes Gmail return nothing)
     qs = [f"{base} {{{' '.join('from:' + d for d in ATS_DOMAINS)}}}"]
     for i in range(0, len(terms), 10):
         chunk = " ".join(f'"{t}"' for t in terms[i:i + 10])
-        qs.append(f"{base} {{{chunk}}} {{application applying applied candidate interview assessment position role internship intern}}")
+        qs.append(f"{base} {{{chunk}}} {{application applying applied candidate interview assessment position role internship intern \"next steps\" availability schedule}}")
     return qs
 
 
@@ -293,12 +407,14 @@ def apply_outcome(job: dict, outcome: str, note: str, role_known: bool, mail_dt:
 async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
     db.init_db()
     jobs = applied_jobs()
-    stats = {"emails": 0, "changed": 0, "receipts": 0, "unmatched": 0}
+    stats = {"emails": 0, "changed": 0, "receipts": 0, "unmatched": 0, "untracked": 0}
     if not jobs:
         log("[mail] no submitted applications to track")
         return stats
     with db.connect() as c:
-        done = {r[0] for r in c.execute("SELECT msg_key FROM email_outcomes")}
+        # threads skipped earlier as unrelated whose subject reads like an invite are looked at again (one time)
+        done = {k for k, ids, o, subj in c.execute("SELECT msg_key, job_ids, outcome, subject FROM email_outcomes")
+                if not (o == "ignored" and ids in (None, "", "[]") and looks_like_invite(subj or "", ""))}
     tab = await ctx.new_page()
     try:
         seen: dict[str, tuple[str, dict]] = {}
@@ -313,7 +429,7 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
             head = f"{r['sender']} {r['subject']} {r['snippet']}"
             pre, _ = match_jobs(r["sender"], r["subject"], r["snippet"], jobs)
             ats_mail = any(d.split(".")[0] in r["sender"].lower() for d in ATS_DOMAINS)
-            if not pre and not ats_mail:
+            if not pre and not ats_mail and not looks_like_invite(r["subject"], r["snippet"]):
                 stats["unmatched"] += 1
                 _remember(r, [], "ignored", dry)
                 continue
@@ -322,12 +438,25 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
             hits, role_known = match_jobs(r["sender"], r["subject"], body, jobs)
             mail_dt = _parse_mail_date(r["date"])
             hits = [j for j in hits if not mail_dt or not _applied_dt(j) or mail_dt >= _applied_dt(j) - timedelta(hours=12)]
-            outcome = classify(r["subject"], body) if hits else None
+            outcome = classify(r["subject"], body)
+            if not hits and outcome in ("interview", "assessment"):
+                # an invite for something no tracked application matches (applied elsewhere / company name differs):
+                # never dropped — recorded without a job and shown on the dashboard + in the digest
+                stats["untracked"] += 1
+                log(f"[mail] {outcome} email not linked to a tracked application: “{r['subject'][:90]}”")
+                _remember(r, [], outcome, dry)
+                continue
             if not hits:
+                outcome = None
                 stats["unmatched"] += 1
             elif outcome is None:
                 stats["receipts"] += 1
                 log(f"[mail] keep waiting: “{r['subject'][:70]}” ({hits[0]['company']}) — receipt / no status change")
+            elif len(hits) > 1 and not role_known:
+                stats["untracked"] += 1
+                log(f"[mail] {outcome} email matched {hits[0]['company']} but not a specific role — no application status changed")
+                _remember(r, [], outcome, dry)
+                continue
             else:
                 note = _note(outcome, r["subject"], r["date"], r["snippet"] or body[:220], role_known, len(hits), hits[0]["company"])
                 for j in hits:
@@ -336,7 +465,7 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
     finally:
         await tab.close()
     log(f"[mail] done: {stats['emails']} opened, {stats['changed']} status change(s), {stats['receipts']} receipts kept "
-        f"as waiting, {stats['unmatched']} unrelated")
+        f"as waiting, {stats['untracked']} invite(s) not linked to an application, {stats['unmatched']} unrelated")
     return stats
 
 
@@ -348,18 +477,11 @@ def _remember(r: dict, hits: list[dict], outcome: str, dry: bool):
                   (r["key"], json.dumps([j["id"] for j in hits]), outcome, r["subject"][:200], r["date"], db.now()))
 
 
-async def sync_standalone(days: int, dry: bool = False, log=print, pw=None):
-    """Open the shared profile headless (only when no other run holds it), sync, close."""
-    async def go(p):
-        ctx = await open_context(p, headless=True)
-        try:
-            return await sync(ctx, days=days, dry=dry, log=log)
-        finally:
-            await ctx.close()
-    if pw is not None:
-        return await go(pw)
-    async with async_playwright() as p:
-        return await go(p)
+async def sync_standalone(days: int | None = None, dry: bool = False, log=print, pw=None, trigger: str = "after-run",
+                          wait: float = 0) -> dict:
+    """One recorded email check in the dedicated email-check profile (never the shared application profile)."""
+    import mail_check
+    return await mail_check.run_check(trigger, days=days, dry=dry, log=log, wait=wait, pw=pw)
 
 
 def first_run_days(default: int = 3) -> int:
@@ -369,14 +491,42 @@ def first_run_days(default: int = 3) -> int:
     return 14 if n == 0 else default
 
 
+def print_status():
+    import mail_check
+    rows = mail_check.recent_checks(5)
+    print("email-check profile:", "signed in" if mail_check.mail_profile_ready() else
+          "not signed in yet (signs in automatically when the application browser is idle, or use --login)")
+    print("check running now:", "yes" if mail_check.check_running() else "no")
+    if not rows:
+        print("no email checks recorded yet")
+    for r in rows:
+        when = datetime.fromisoformat(r["started_at"]).astimezone(db.LOCAL_TZ)
+        counts = f"{r['emails']} read, {r['changed']} change(s)" if r["status"] == "ok" else (r["note"] or "")
+        print(f"  {when:%a %b %-d %-I:%M %p}  {r['trigger']:<9} {r['status']:<11} {counts}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--days", type=int, help="look back this many days (default: 14 on the first run, then 3)")
+    ap.add_argument("--days", type=int, help="look back this many days (default: covers the gap since the last check)")
     ap.add_argument("--dry", action="store_true", help="print what would change, write nothing")
+    ap.add_argument("--trigger", default="cli", help=argparse.SUPPRESS)      # dashboard passes 'dashboard'
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--status", action="store_true", help="show recent checks")
+    g.add_argument("--login", action="store_true", help="sign the email-check profile in to Gmail (visible window)")
     a = ap.parse_args()
-    db.init_db()
+    import mail_check
+    mail_check.init()
+    if a.status:
+        print_status()
+        sys.exit(0)
     try:
-        asyncio.run(sync_standalone(a.days or first_run_days(), dry=a.dry))
+        if a.login:
+            asyncio.run(mail_check.login())
+        else:
+            asyncio.run(sync_standalone(a.days, dry=a.dry, trigger=a.trigger))
+    except mail_check.MailCheckBusy as e:
+        print(f"[mail] {e} — results will show when it finishes")
+        sys.exit(3)
     except Blocked as e:
         print(f"[mail] stopped: {e}")
         sys.exit(2)

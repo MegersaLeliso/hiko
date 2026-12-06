@@ -456,7 +456,8 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
             log(f"[apply] daily live cap ({DAILY_LIVE_CAP}) reached; stopping")
             break
         log(f"[apply] {job['company']} – {job['title']}  ({job['apply_url'][:80]})")
-        profile["_job"] = {"company": job["company"], "title": job["title"], "ats": job.get("ats") or ""}   # for tailored short answers
+        profile["_job"] = {"company": job["company"], "title": job["title"], "ats": job.get("ats") or "",   # for tailored short answers
+                           "source": job.get("source") or ""}                                              # where the bot found the job ("How did you hear")
         profile.pop("_gh_emp_block", None)
         profile.pop("_wd_fallback_exp", None)      # per-job: never carry the fallback job over from the previous application
         try:
@@ -535,7 +536,7 @@ async def sync_email_status(pw, log):
     """After a run: update interview / assessment / rejection status from Gmail (never fails the run)."""
     try:
         import email_tracker
-        await email_tracker.sync_standalone(email_tracker.first_run_days(), log=log, pw=pw)
+        await email_tracker.sync_standalone(log=log, pw=pw, trigger="after-run")
     except Exception as e:
         log(f"[mail] status sync skipped: {type(e).__name__}: {str(e)[:150]}")
 

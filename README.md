@@ -120,6 +120,26 @@ overlaps another bot process.
 **Tracking:** statuses live in `jobs.db`. `email_tracker.py` reads application emails and sets the outcome
 (waiting, assessment, interview, rejected); you can also set it by hand.
 
+**Daily digest** (`digest.py`): one email to you every morning at **6:00 AM** (New York), even on quiet days.
+* Subject: new interview request(s) → "Good News: Job application and N interview request(s) here"; else a new
+  assessment → "Internship status: Some Assessment been requested"; else "Just Normal Internship status of the day".
+* Body: new interviews / assessments / rejections since the previous digest, items still in progress, and totals
+  (submitted, waiting, rejected, Needs Me). Rejections are named only for Microsoft; all others appear as a count
+  (e.g. "3 other rejections"). Each (job, outcome) is announced once (`digest_reported`); outcomes you
+  set by hand are never announced as new. It syncs Gmail first, over a window that covers days the Mac was off.
+* Sending: from your logged-in Gmail in the bot's headless browser (no password stored), or SMTP with a Gmail App
+  Password in the Keychain (`security add-generic-password -U -s hiko-digest-smtp -a <your Gmail> -w`).
+  Settings: `data/digest.json` (git-ignored; send time, recipient, method). Exactly one email per day (`digest_runs`).
+* Schedule: sends the **first time each calendar day (New York time) that it is at/after 6:00 AM and the Mac is on,
+  logged in and online**: 6:00 sharp when awake, otherwise right after login / wake / power-on (7:00, 8:00, even
+  11 PM; no evening cutoff). The LaunchAgent (`python digest.py --install`) fires at login (`RunAtLoad`), at 6:00
+  (a 6:00 slept through fires on wake), and every 5 minutes; a run that isn't due exits in a fraction of a second.
+  The dashboard is a backup trigger and holds new pipeline runs (max 45 min) until the day's digest is out.
+* Once per day: each day has one `digest_runs` row that a run must claim first (atomic; a crashed or rebooted
+  holder is taken over, a live one never doubled; a failed send is retried after 30 min). Before a Gmail send it
+  checks Sent for a digest already sent today, so a crash between sending and recording can't send twice.
+  Nothing sends while the Mac is fully off; to have it wake itself: `sudo pmset repeat wakeorpoweron MTWRFSU 05:55:00`.
+
 **Dashboard** (`dashboard.py`, FastAPI + htmx, `templates/`, `static/hiko.css`):
 * **Dark top band:** the all-caps **HIKO** wordmark (tracked bold caps with a small orange diamond mark), the Dry-run/Live control (it doubles as the "nothing submits" warning), the next auto-run, Run now, today's progress toward the cap with a small 7-day chart, "N ready · switch to Live" in dry mode, the last-run log, and the **Needs Me** / **Applied** tabs (Filtered out is a text link).
 * **Light body:** search; Needs Me filter chips (Questions, Sign-in/CAPTCHA, Visa/Auth, Other); rows with a 2-line blocker preview ("more" shows the full text and applier log) and actions **Open ↗**, Retry, ✓ Applied, ⋯ Dismiss; Applied outcome filters, color-coded outcome selectors and Sync email; and an Override button on filtered jobs.
@@ -158,12 +178,17 @@ security add-generic-password -U -s freshman-intern-bot-portal -a your-email@exa
 ./run.sh              # live run: scout → filter → apply (approved sites only, capped per day)
 ./run.sh dry-run      # fill forms but never submit
 ./run.sh dashboard    # http://127.0.0.1:8000
-./run.sh test         # filter, tailoring and Simplify tests
+./run.sh test         # filter, tailoring, Simplify, form-answer and digest tests
 
 .venv/bin/python simplify_source.py --dry-run      # Simplify counts + top-ranked roles, writes nothing
 .venv/bin/python applier.py --ids 12,34 --live     # retry specific jobs
 .venv/bin/python applier.py --approve workday      # allow live submits on a site type
-.venv/bin/python email_tracker.py                  # sync outcomes from email
+.venv/bin/python email_tracker.py                  # check email/statuses now (own browser profile: works mid-run)
+.venv/bin/python email_tracker.py --status         # when the last email checks ran and what they found
+.venv/bin/python email_tracker.py --login          # sign the email-check profile in to Gmail (only if auto sign-in fails)
+.venv/bin/python digest.py --preview               # today's digest subject + body (sends nothing)
+.venv/bin/python digest.py --install | --status    # 6:00 AM LaunchAgent / last sends
+.venv/bin/python dashboard.py --install | --status # dashboard LaunchAgent: starts at login, restarts if it dies
 ```
 
 ## Project layout
@@ -176,9 +201,12 @@ tailor.py            deterministic per-job résumé plan from candidate.json
 resume_render.py     PDF + DOCX rendering and verification
 applier.py           routing, live/dry-run, résumé preparation, Submit + confirmation
 answers.py           field → answer resolution
+email_tracker.py     Gmail → interview / assessment / rejection outcomes
+digest.py            6:00 AM daily status email (LaunchAgent)
+mail_check.py        on-demand email/status checks: own Chrome profile + lock, recorded in mail_checks
 ats/                 form engine and per-ATS adapters (wizard, workday, icims, oracle, sso, captcha, email codes)
 dashboard.py         FastAPI dashboard (templates/, static/)
 db.py, resumes_db.py SQLite schema, résumé history
 config.py            settings (sources, windows, caps, TAILOR_MODE, headless, approved sites)
-tests/               test_filter.py, test_tailor.py, test_simplify.py
+tests/               test_filter.py, test_tailor.py, test_simplify.py, test_sms_phone.py, test_form_prefs.py, test_digest.py
 ```

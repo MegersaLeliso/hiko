@@ -409,6 +409,18 @@ async def fill_field(page: Page, f: dict, ans: Answer) -> str:
                     pass
         await el.set_input_files(ans.value)
         return f"uploaded {Path(ans.value).name}" + await _verify_upload(page, el, ans)
+    if ans.action == "uncheck":            # a pre-ticked box we must not agree to (SMS opt-in)
+        try:
+            await el.uncheck(timeout=2_000)
+        except Exception:
+            if await el.is_checked():
+                await el.click(timeout=2_000)
+        if await el.is_checked():
+            raise Blocked(f"Could not untick “{f['label'][:100]}”")
+        return "unticked"
+    if ans.action == "clear":              # a prefilled optional field we leave empty (phone)
+        await _clear_quiet(el)
+        return "cleared"
     if ans.action == "check":
         try:
             await el.check(timeout=2_000)          # real click: some sites' JS ignores programmatic checks
@@ -679,7 +691,7 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
             log.append(f"gone  [{f['kind']}] {f['label'][:70]} (removed by an earlier answer)")
             gone.add(f["label"])
             continue
-        if f.get("value") and ans.action != "upload" and f["kind"] not in ("select", "radio", "checkbox_group", "yesno"):
+        if f.get("value") and ans.action not in ("upload", "uncheck", "clear") and f["kind"] not in ("select", "radio", "checkbox_group", "yesno"):
             live = f["value"]
             if f["kind"] in ("text", "combobox"):
                 try:     # a combobox can be a <div>/<button> (role=combobox), which has no input value
@@ -733,6 +745,9 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
         for f in new:
             done.add(f["label"])
             if f.get("value") and f["kind"] in ("text", "textarea", "combobox"):
+                if resolve(f, profile).action == "clear":      # optional phone number prefilled by the portal
+                    log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await fill_field(page, f, Answer('clear'))} (optional phone)")
+                    continue
                 if _addr_mismatch(f["label"], f["value"], profile):
                     raise Blocked(f"“{f['label']}” still shows “{f['value'][:40]}”, which contradicts your profile address — not submitting")
                 log.append(f"keep  [{f['kind']}] {f['label'][:70]} = {f['value'][:40]}")
@@ -744,6 +759,11 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
                 plan.append((f, ans))
                 tag = "re-rendered" if f["label"] in gone else "conditional"
                 log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await fill_field(page, f, ans)} ({tag})")
+
+    # an optional phone number we cleared can come back when the portal re-parses the résumé (UKG): clear it again
+    for f in await scan(page):
+        if f.get("value") and f["kind"] == "text" and not f["required"] and resolve(f, profile).action == "clear":
+            log.append(f"fill  [text] {f['label'][:70]} -> {await fill_field(page, f, Answer('clear'))} (optional phone refilled by the portal)")
 
     # verify required fields are non-empty
     final = await scan(page)

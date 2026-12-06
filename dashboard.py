@@ -1,4 +1,7 @@
-"""Local dashboard:  python dashboard.py  ->  http://127.0.0.1:8000"""
+"""Local dashboard:  python dashboard.py  ->  http://127.0.0.1:8000
+
+    python dashboard.py --install | --uninstall | --status   # LaunchAgent: start at login, restart if it dies
+"""
 import json
 import re
 import os
@@ -6,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import uvicorn
@@ -17,6 +20,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 
 import db
+import mail_check
 from applier import approve_site, approved_sites
 from ats.wizard import site_key
 from config import DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT, SCREENSHOT_DIR
@@ -115,10 +119,11 @@ def _start(cmd: list[str], capture_stdout: bool = False, banner: str = "=== re-r
 
 
 def running() -> bool:
-    """True if ANY pipeline/applier is running (also ones started from the terminal): they share one Chrome profile."""
+    """True if ANY pipeline/applier/digest is running (also ones started from the terminal): they share one Chrome
+    profile. Email checks use their own profile (mail_check.py), so they neither count here nor wait on this."""
     if _proc is not None and _proc.poll() is None:
         return True
-    r = subprocess.run(["pgrep", "-f", r"(pipeline|applier|scraper|filter|email_tracker)\.py"], capture_output=True, text=True)
+    r = subprocess.run(["pgrep", "-f", mail_check.MAIN_PROFILE_PROCS], capture_output=True, text=True)
     return bool(r.stdout.strip())
 
 
@@ -167,8 +172,50 @@ def autorun_next(cfg: dict) -> datetime | None:
     return datetime.fromisoformat(cfg["last_start"]) + timedelta(hours=cfg["interval_hours"])
 
 
+_DIGEST_SEEN: dict[str, float] = {}      # day -> when the dashboard first saw that day's digest due + unsent
+_DIGEST_SPAWNED = [0.0]
+
+
+def digest_hold(now: datetime, cfg: dict, state: str | None, first_seen: float | None, now_ts: float) -> bool:
+    """Hold new pipeline runs (shared browser) from 30 min before the send time until that day's digest is out —
+    including a late first wake/login (e.g. 8:00) — but never longer than 45 min past the moment it became pending,
+    so an offline / failing digest can't block runs all day."""
+    send_at = now.replace(hour=int(cfg["hour"]), minute=int(cfg["minute"]), second=0, microsecond=0)
+    if not cfg.get("enabled", True) or state == "sent":
+        return False
+    if send_at - timedelta(minutes=30) <= now < send_at:
+        return True
+    import digest
+    if not digest.is_due(now, cfg) or state == "failed":
+        return False
+    return first_seen is None or now_ts - first_seen < 45 * 60
+
+
+def digest_tick() -> bool:
+    """Backup trigger for the daily digest (the LaunchAgent is the main one): start `digest.py --scheduled` when it is
+    due and not sent yet (at most every 10 minutes; the digest itself guarantees one email per day). Returns True
+    while new pipeline runs should wait for the digest (see digest_hold)."""
+    import digest
+    cfg = digest.load_config()
+    now = datetime.now(db.LOCAL_TZ)
+    day = now.date().isoformat()
+    state = digest.today_state(day)
+    if digest.is_due(now, cfg) and state != "sent":
+        _DIGEST_SEEN.setdefault(day, time.time())
+        if not running() and time.time() - _DIGEST_SPAWNED[0] > 600:
+            _DIGEST_SPAWNED[0] = time.time()
+            subprocess.Popen([sys.executable, str(ROOT / "digest.py"), "--scheduled"], cwd=str(ROOT),
+                             stdout=subprocess.DEVNULL, stderr=open(LOG_DIR / "digest.stderr", "w"), start_new_session=True)
+    return digest_hold(now, cfg, state, _DIGEST_SEEN.get(day), time.time())
+
+
 def autorun_tick():
     """Start one scheduled pipeline run if it is due. Never overlaps another bot process (shared Chrome profile)."""
+    try:
+        if digest_tick():
+            return               # today's digest is due/pending: let it use the browser first
+    except Exception as e:
+        print("digest tick error:", e, flush=True)
     cfg = autorun_cfg()
     nxt = autorun_next(cfg)
     if not nxt or datetime.now() < nxt or running():
@@ -282,7 +329,8 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
         j["shot"] = shot.name if shot.exists() else None
     return templates.TemplateResponse(request, "_table.html", {
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
-        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode()})
+        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(),
+        "untracked": _untracked_invites() if name == "applied" else []})
 
 
 @app.post("/jobs/{job_id}/outcome", response_class=HTMLResponse)
@@ -297,11 +345,47 @@ def set_outcome(request: Request, job_id: int, outcome: str = Form(...)):
     return templates.TemplateResponse(request, "_outcome.html", {"j": j, "outcomes": db.OUTCOMES})
 
 
+MAIL_LOG = LOG_DIR / "mail_check.log"
+
+
+def _untracked_invites() -> list[dict]:
+    import email_tracker
+    try:
+        return email_tracker.untracked_invites(14)
+    except Exception:
+        return []
+
+
+def mail_status_ctx() -> dict:
+    last = mail_check.last_check()
+    ok = mail_check.last_success()
+    running = mail_check.check_running()
+    return {"running": running, "last": last, "ok": ok, "ready": mail_check.mail_profile_ready(),
+            "last_when": db.to_local(last["finished_at"] or last["started_at"]) if last else "",
+            "ok_when": db.to_local(ok["finished_at"]) if ok else ""}
+
+
+@app.get("/partials/mail-status", response_class=HTMLResponse)
+def mail_status(request: Request):
+    return templates.TemplateResponse(request, "_mail_status.html", mail_status_ctx())
+
+
 @app.post("/sync-email", response_class=HTMLResponse)
-def sync_email():
-    if not _start([str(ROOT / "email_tracker.py")], capture_stdout=True, banner="=== sync email status (Gmail) ==="):
-        return HTMLResponse('<span class="text-amber-600">A run is using the browser — status syncs automatically when it ends.</span>')
-    return HTMLResponse('<span class="text-emerald-600">Checking Gmail in the background… reopen this tab in a minute.</span>')
+def sync_email(request: Request):
+    """On-demand email/status check. Runs in its own process and its own browser profile, so it starts even while an
+    application run or the digest holds the main browser, and it never delays them."""
+    if not mail_check.check_running():
+        LOG_DIR.mkdir(exist_ok=True)
+        with MAIL_LOG.open("a") as out:
+            out.write(f"=== email check from the dashboard, {datetime.now():%Y-%m-%d %H:%M} ===\n")
+            out.flush()
+            subprocess.Popen([sys.executable, "-u", str(ROOT / "email_tracker.py"), "--trigger", "dashboard"], cwd=str(ROOT),
+                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        for _ in range(20):                 # let it take the lock so the status shows "checking…" immediately
+            if mail_check.check_running():
+                break
+            time.sleep(0.1)
+    return templates.TemplateResponse(request, "_mail_status.html", {**mail_status_ctx(), "running": True})
 
 
 # ------------------------------------------------------------------ tailored résumés
@@ -447,7 +531,82 @@ def run_now():
                         'a Chrome window opens at the end only if a job needs you (CAPTCHA / Workday).</span>')
 
 
+# ---------------------------------------------------------------- launchd (start at login, restart if it dies)
+LABEL = "com.hiko.dashboard"
+PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+# launchd opens stdout/stderr itself, and macOS privacy protection blocks it from creating files under
+# ~/Desktop / ~/Documents (spawn fails with EX_CONFIG), so the agent's console log lives in ~/Library/Logs.
+AGENT_LOG = Path.home() / "Library" / "Logs" / "hiko" / "dashboard.log"
+
+
+def plist_xml() -> str:
+    """Generated at install time from this checkout's location, so no machine paths live in git."""
+    py = ROOT / ".venv" / "bin" / "python"
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>{LABEL}</string>
+    <key>ProgramArguments</key>
+    <array><string>{py}</string><string>{ROOT / 'dashboard.py'}</string></array>
+    <key>WorkingDirectory</key><string>{ROOT}</string>
+    <key>EnvironmentVariables</key>
+    <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>StandardOutPath</key><string>{AGENT_LOG}</string>
+    <key>StandardErrorPath</key><string>{AGENT_LOG}</string>
+</dict>
+</plist>
+"""
+
+
+def _port_holder() -> str:
+    r = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{DASHBOARD_PORT}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def install():
+    AGENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    PLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PLIST_PATH.write_text(plist_xml())
+    dom = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", f"{dom}/{LABEL}"], capture_output=True)
+    if pids := _port_holder():
+        print(f"port {DASHBOARD_PORT} is held by pid {pids.replace(chr(10), ', ')} (a manually started dashboard?) — "
+              "stop it first, or launchd will keep retrying until it is free")
+    r = subprocess.run(["launchctl", "bootstrap", dom, str(PLIST_PATH)], capture_output=True, text=True)
+    print("installed" if r.returncode == 0 else f"launchctl bootstrap failed: {r.stderr.strip()}", PLIST_PATH)
+
+
+def uninstall():
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+    PLIST_PATH.unlink(missing_ok=True)
+    print("uninstalled")
+
+
+def status():
+    r = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"], capture_output=True, text=True)
+    print("LaunchAgent:", "loaded" if r.returncode == 0 else "NOT loaded (python dashboard.py --install)", "· log:", AGENT_LOG)
+    pids = _port_holder()
+    print(f"http://{DASHBOARD_HOST}:{DASHBOARD_PORT}:", f"listening (pid {pids})" if pids else "not listening")
+
+
 if __name__ == "__main__":
-    db.init_db()
-    print(f"Dashboard: http://{DASHBOARD_HOST}:{DASHBOARD_PORT}")
-    uvicorn.run(app, host=DASHBOARD_HOST, port=DASHBOARD_PORT, log_level="warning")
+    import argparse
+    ap = argparse.ArgumentParser(description="Hiko dashboard (no flag = serve)")
+    g = ap.add_mutually_exclusive_group()
+    for flag in ("--install", "--uninstall", "--status"):
+        g.add_argument(flag, action="store_true")
+    a = ap.parse_args()
+    if a.install:
+        install()
+    elif a.uninstall:
+        uninstall()
+    elif a.status:
+        status()
+    else:
+        db.init_db()
+        print(f"Dashboard: http://{DASHBOARD_HOST}:{DASHBOARD_PORT}")
+        uvicorn.run(app, host=DASHBOARD_HOST, port=DASHBOARD_PORT, log_level="warning")

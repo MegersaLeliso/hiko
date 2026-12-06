@@ -43,6 +43,20 @@ def load_profile() -> dict:
     return json.loads(PROFILE_PATH.read_text())
 
 
+SMS_RX = (r"\bsms\b|\bmms\b|text (me|message|alert|notification|update|reminder)s?|text(ing)? (updates|alerts|notifications)|"
+          r"\btexts (about|from|regarding|related)|\btext(ing)? you\b|(send|get) (you )?texts?\b|(via|by|through|over) text\b|"
+          r"receive (a |automated |recurring |recruiting )?(texts?|sms)\b|"
+          r"(phone|mobile|cell)[^?.]{0,25}(text|messag)[^?.]{0,15}(opt.?in|consent|updates|alerts|notifications)|message.?opt.?in|"
+          r"(mobile|phone|cell) (alerts|notifications)|whatsapp|\btxt\b|msg (and|&) data rates|message (and|&) data rates|reply stop")
+SMS_NO = [r"^\s*no\b", r"\b(i )?do not (consent|agree|wish|want)\b|\bdon'?t (consent|agree|want)\b|\bi decline\b", r"^\s*(opt[- ]?out|do not|don'?t|decline|i decline|no,? thank|not (now|interested))", r"\bopt[- ]?out\b",
+          r"\bdo not (text|send|contact)", r"\be-?mail only\b", r"^\s*e-?mail\s*$"]
+
+
+def is_sms_question(L: str) -> bool:
+    """Questions / consent boxes about receiving text messages (not a plain phone-number field)."""
+    return bool(re.search(SMS_RX, L, re.I))
+
+
 def _has(rx: str, s: str) -> bool:
     return re.search(rx, s, re.I) is not None
 
@@ -132,6 +146,24 @@ def _hear_ok(p):
     return [rf"^\s*{re.escape(x)}\s*$" for x in p.get("standard_answers", {}).get("how_did_you_hear_also_ok", [])]
 
 
+def _hear_source(p):
+    """(free-text answer, option regexes) for 'How did you hear', from where the bot actually found this job:
+    profile standard_answers.how_did_you_hear_by_source[<job source>] = {"text": ..., "options": [...]}; else the generic answer."""
+    sa = p.get("standard_answers", {})
+    src = (sa.get("how_did_you_hear_by_source") or {}).get((p.get("_job") or {}).get("source") or "") or {}
+    return src.get("text") or sa["how_did_you_hear"], list(src.get("options") or [])
+
+
+HEAR_RX = (r"how did you (first |initially |originally )?(connect|learn|hear|find|come to know)|(first|initially|originally) (learn|hear)\w* (about|of)|"
+           r"where did you (first |initially |originally )?(hear|learn|find)")
+_NOT_INTERNAL = r"^(?!.*\b(internal|employee|intranet|grow|alumni|staff|workday jobs hub)\b)"
+HEAR_PREFS = [_NOT_INTERNAL + r".*job board", _NOT_INTERNAL + r".*online job", _NOT_INTERNAL + r".*job (site|posting|portal)"]
+# marketing / talent-community / newsletter opt-ins (not SMS: those have their own rule; not "consider me for other roles")
+MARKETING_RX = (r"keep you up to date|talent (community|communities|network|pool)|job alerts?|career opportunities that match|"
+                r"join our (talent|mailing)|mailing list|newsletter|marketing (e-?mails?|communications?|messages?|updates?)|"
+                r"company news|news (and|&) updates|promotional (e-?mails?|communications?)|subscribe")
+
+
 def _month_year(s):
     m = re.search(r"\b(" + "|".join(MONTHS) + r"|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\w*\.?\s*(\d{1,2}(st|nd|rd|th)?,?\s*)?(20\d\d)", s, re.I)
     if not m:
@@ -184,9 +216,15 @@ def common_rules(f, p, label, L, kind, req, choice):
                                  r"advanced", r"proficient"], note="English: fluent")
     if _has(r"^(preferred )?language\s*$|^form language$", L):
         return Answer("choice", [r"^english\b"], query="English") if choice else Answer("text", "English")
+    skip_phone = not req and p.get("form_preferences", {}).get("skip_optional_phone", True)
+    if skip_phone and _has(r"^phone (device )?type$|^type of phone$|^(home |phone |mobile |cell )?(/ ?)?area code\b|\barea code$|"
+                           r"country phone code|phone (country|country code)|^phone extension$|^extension$", L):
+        return Answer("skip", "optional phone field left blank")
     if choice and _has(r"^phone (device )?type$|^type of phone$", L):
         return Answer("choice", [r"pers\w*\.? mobile", r"^mobile", r"\bmobile\b", r"^cell", r"cellular|\bcell\b"], query="Mobile")
     if _has(r"^salutation$|^(name )?prefix$|^title \(mr|^honorific", L) and p["personal"].get("salutation"):
+        if kind in ("text", "textarea"):      # Oracle renders "Prefix" as a plain text box on some sites
+            return Answer("text", p["personal"]["salutation"], note="user approved salutation (profile)")
         return Answer("choice", [r"^\s*mr\.?\s*$", r"^\s*undeclared\s*$", r"^\s*mx\.?\s*$"], query="Mr",
                       note="user approved: Mr (else Undeclared / Mx)")
     if _has(r"date of birth|birth ?date|^dob$", L) and p["personal"].get("date_of_birth") and kind in ("text", "date"):
@@ -339,8 +377,19 @@ def common_rules(f, p, label, L, kind, req, choice):
 
     if _has(r"confirm (that )?you (have )?uploaded (a|your) (resume|cv)", L):
         return Answer("check", True) if kind == "checkbox" else tc("Yes", YES)
-    if _has(r"(currently )?(based|located|living|residing) in the (united states|u\.?s\.?a?\b)", L) and _has(r"^are you|^do you", L):
-        return tc("Yes", YES)
+    # US residency, from the profile address: "Do you currently reside within the continental United States?",
+    # "Will you reside in the US during the full period of the internship?"
+    if _has(r"\b(based|located|living|residing|reside|live)\b (with)?in (the )?(continental |contiguous |mainland )?(united states|u\.?s\.?a?\b)", L) \
+            and _has(r"^(are|do|will) you", L) and _has(r"^united states|^usa?$", per["address"].get("country", "")) \
+            and not _has(r"permanent|citizen|green card|outside", L):
+        if _has(r"continental|contiguous|mainland", L) and _has(r"^(ak|hi|pr|gu|vi|alaska|hawaii|puerto rico)$", per["address"].get("state", "")):
+            return None
+        return tc("Yes", YES, note="US address (profile)")
+    # "Do you currently reside in the state of <X>?" -> Yes only when <X> is the profile's state (current = permanent)
+    m = re.search(r"^(do|are) you (currently )?(reside|live|living|residing)\w* in the state of ([a-z .]+?)\s*\??$", L)
+    if m and per["address"].get("state_full") and per["address"].get("permanent_state", per["address"]["state_full"]) == per["address"]["state_full"]:
+        here = m.group(4).strip().rstrip(".") in (per["address"]["state_full"].lower(), per["address"]["state"].lower())
+        return tc("Yes" if here else "No", YES if here else NO, note="profile state of residence")
     if _has(r"can you start immediately|start (work )?immediately\?", L):
         return tc("No", NO, note=f"available from {av.get('start_date', 'May 2027')}")
     if _has(r"(which|what) location are you (currently )?based|where are you (currently )?based", L):
@@ -362,9 +411,12 @@ def common_rules(f, p, label, L, kind, req, choice):
         return Answer("skip", "not referred") if not req else Answer("text", "N/A", note="not referred")
     if _has(r"were you referred|are you being referred|referred (to|by|for) (this|us|\w+)|referral program|did (someone|anyone|an? employee) refer", L):
         return tc("No", NO + [r"not referred", r"^none"], note="not referred")
-    if _has(r"how did you (first )?(connect|learn|hear|find|come to know)|first (learn|hear)\w* (about|of)|where did you (first )?(hear|learn|find)", L):
-        return tc(p["standard_answers"]["how_did_you_hear"], [r"^(?!.*\b(internal|employee|intranet|grow|alumni|staff|workday jobs hub)\b).*job board", r"^(?!.*\b(internal|employee|intranet|grow|alumni|staff|workday jobs hub)\b).*online job", r"^(?!.*\b(internal|employee|intranet|grow|alumni|staff|workday jobs hub)\b).*job (site|posting|portal)", *_hear_ok(p),
-                                                              r"^\s*linkedin\s*/\s*job portal\s*$", r"internet", r"online", r"^other"], query="Job")
+    if free and _has(r"(please )?specify (the |your )?(referral )?source|^source (details|specify)|if (you (selected|indicated|chose)|other)[^?]{0,40}\bsource\b", L):
+        return Answer("text", _hear_source(p)[0], note="where the bot found this job")
+    if _has(HEAR_RX + r"|^(applicant|application|candidate|job|referral) source\s*\??$", L):
+        text, src_opts = _hear_source(p)
+        return tc(text, [*src_opts, *HEAR_PREFS, *_hear_ok(p), r"^\s*linkedin\s*/\s*job portal\s*$", r"internet", r"online", r"^other"],
+                  query="Job", note="where the bot found this job")
 
     # travel / transportation / onsite
     if _has(r"\btravel\b", L) and _has(r"%|percent|willing|able|how much|comfortable|open to", L):
@@ -401,6 +453,11 @@ def common_rules(f, p, label, L, kind, req, choice):
         return tc("Yes" if done else "No", YES if done else NO, note=f"graduating {edu['expected_graduation_month']} {edu['expected_graduation_year']}")
     if _has(r"full[- ]time immediately after|start(ing)? full[- ]time (right )?after (your|the) internship", L):
         return tc("No", NO, note="freshman returning to school")
+    # protected-veteran CATEGORY boxes (Oracle: "Disabled Veteran", "Active Duty Wartime or Campaign Badge Veterans",
+    # "Recently Separated Veteran", ...): not a veteran (profile) -> leave every category unticked
+    if kind == "checkbox" and _has(r"veteran|campaign badge|armed forces service medal", L) and \
+            _has(r"\bnot (a |an )?(protected )?veteran\b", (p.get("eeo_demographics") or {}).get("veteran_status", "")):
+        return Answer("skip", "veteran category left unticked (not a veteran, profile)")
     if _has(r"transitioning service member|active[- ]duty|military spouse|served in the (u\.?s\.? )?(military|armed forces)", L):
         return tc("No", NO)
     if _has(r"offer deadlines?|competing offers?|other (pending )?offers", L):
@@ -493,6 +550,7 @@ def resolve(f: dict, p: dict) -> Answer:
     req = f.get("required", False)
     per, links, edu, wa, eeo = p["personal"], p["links"], p["education"], p["work_authorization"], p["eeo_demographics"]
     choice = kind in CHOICE_KINDS
+    prefs = p.get("form_preferences", {})
 
     def text_or_choice(text, prefs, query=""):
         return Answer("choice", prefs, query=query or (text if len(text) <= 20 else "")) if choice else Answer("text", text)
@@ -618,6 +676,8 @@ def resolve(f: dict, p: dict) -> Answer:
 
     # ---------------- portal (Workday / iCIMS) profile fields
     if _has(r"phone (device )?type|type of phone|phone device", L):
+        if not req and prefs.get("skip_optional_phone", True):
+            return Answer("skip", "optional phone field left blank")
         return text_or_choice("Mobile", [r"pers\w*\.? mobile", r"^mobile", r"\bmobile\b", r"^cell", r"personal"], query="Mobile")
     if _has(r"^address( line)? ?1|street address|^address$|mailing address|home address", L) and not _has(r"e-?mail|line ?2", L):
         street = per["address"].get("street")
@@ -673,9 +733,18 @@ def resolve(f: dict, p: dict) -> Answer:
     if choice and _has(r"non-?compet|non-?solicit|restrictive covenant|agreement\(?s?\)?[^?]{0,60}restrict|"
                        r"bound by (any|a) (contract|agreement)[^?]{0,80}restrict", L):
         return Answer("choice", NO, note="student, no employment agreements")
-    if choice and _has(r"keep you up to date|talent (community|network|pool)|job alerts|career opportunities that match|"
-                       r"join our (talent|mailing)|marketing (emails|communications)", L):
-        return Answer("choice", [r"^\s*no\b", r"no thanks", r"continue to apply", r"\bnot now\b"], note="declined marketing opt-in")
+    # marketing / news / talent-community opt-ins: opt out (profile.form_preferences.marketing_opt_out, default on)
+    if _has(MARKETING_RX, L) and not is_sms_question(L) and prefs.get("marketing_opt_out", True):
+        if kind == "checkbox":
+            if req:
+                return Answer("block", f"Form requires opting in to marketing / talent-community emails: “{label[:140]}”")
+            if f.get("value"):
+                return Answer("uncheck", note="pre-ticked marketing opt-in unticked")
+            return Answer("skip", "marketing opt-in left unticked")
+        if choice:
+            return Answer("choice", [r"^\s*no\b", r"no,? thank", r"continue to apply", r"\bnot now\b", r"\bopt[- ]?out\b",
+                                     r"\b(i )?do not (wish|want|consent)\b|\bdon'?t (wish|want)\b"], note="declined marketing opt-in")
+        return Answer("skip", "marketing opt-in left blank") if not req else Answer("block", f"Marketing opt-in question: “{label[:140]}”")
 
     # ---------------- identity / contact
     if kind in ("text", "textarea") and _has(r"signature|sign (here|with|below)|type your (full )?name", L) and not _has(r"date", L):
@@ -686,12 +755,18 @@ def resolve(f: dict, p: dict) -> Answer:
         return Answer("text", per["last_name"])
     if _has(r"^(full |legal |your )?name\b\s*$|^full legal name|^name\s*\(", L):
         return Answer("text", per["full_name"])
-    if _has(r"e-?mail", L):
+    if _has(r"e-?mail", L) and kind not in ("checkbox", "radio", "yesno", "checkbox_group", "select"):   # never type an address into a yes/no
         return Answer("text", per["email"])
     if _has(r"phone|mobile|cell", L) and len(L) <= 60 and "?" not in L and not _has(r"opt.?in|message|consent|sms", L):   # a phone field, not a question that mentions one
         if choice or _has(r"country( code)?|ext", L):
+            if not req and prefs.get("skip_optional_phone", True):
+                return Answer("skip", "optional phone field left blank")
             return Answer("choice", [r"united states", r"\+1\b", r"^us\b"], query="United States") if choice else optional_skip()
-        return Answer("text", per["phone_formatted"])
+        if not req and prefs.get("skip_optional_phone", True):
+            if f.get("value") and kind == "text":
+                return Answer("clear", note="optional phone number cleared (prefilled)")
+            return Answer("skip", "optional phone number left blank")
+        return Answer("text", per["phone_formatted"], note="required phone number")
 
     # ---------------- links
     if _has(r"linkedin", L):
@@ -853,27 +928,49 @@ def resolve(f: dict, p: dict) -> Answer:
 
     # ---------------- misc yes/no with a clear profile answer
     if _has(r"how (did )?you (hear|heard|find|found|learn|learned)|where did you (hear|find|learn)|referral source|^source\b", L):
-        return text_or_choice(p["standard_answers"]["how_did_you_hear"], [r"^(?!.*\b(internal|employee|intranet|grow|alumni|staff|workday jobs hub)\b).*job board", r"^(?!.*\b(internal|employee|intranet|grow|alumni|staff|workday jobs hub)\b).*online job", r"^(?!.*\b(internal|employee|intranet|grow|alumni|staff|workday jobs hub)\b).*job portal", *_hear_ok(p), r"internet", r"^other"], query="Job")
+        text, src_opts = _hear_source(p)
+        return text_or_choice(text, [*src_opts, *HEAR_PREFS, *_hear_ok(p), r"internet", r"^other"], query="Job")
     if _has(r"18 years|age of 18|over 18|at least 18", L):
         return text_or_choice("Yes", YES)
     prefs = p.get("form_preferences", {})
+    # "Does a (primarily) remote internship structure align with your expectations?" -> Yes when the profile lists Remote
+    # among preferred locations (or form_preferences.open_to_remote is true); otherwise the question stays in Needs Me
+    open_remote = prefs.get("open_to_remote")
+    if open_remote is None:
+        open_remote = any(_has(r"^\s*remote\b", x) for x in per["address"].get("preferred_locations") or []) or None
+    if open_remote is not None and _has(r"\bremote(ly)?\b", L) and \
+            _has(r"\b(align|aligns|comfortable|okay|ok with|open to|willing|interested in|able to|fine with|acceptable)\b", L) and \
+            not _has(r"\bonly\b|exclusively|which state|from (which|what) (state|country)|outside (the )?(u\.?s|united states)|abroad", L):
+        if open_remote:
+            return text_or_choice("Yes", YES_RELOCATING if _has(r"in[- ]?office|on[- ]?site|hybrid|in[- ]person", L) else YES, query="Yes")
     # In-office / hybrid / on-site availability -> Yes (profile: willing to relocate anywhere in the US)
     if prefs.get("available_onsite_or_hybrid") and \
             _has(r"in[- ]?office|on[- ]?site|\bhybrid\b|in[- ]person|anchor days|come (in )?(in)?to (the|our|one of our)[^?]{0,40}office|"
                  r"works? (from|in|at|out of) (the|our|one of our)[^?]{0,40}(office|headquarters|\bhq\b)|days a week[^?]{0,30}office|office[^?]{0,40}days a week|commut|report to (the|our)[^?]{0,20}office", L) and \
             _has(r"\b(able|willing|available|can you|are you|comfortable|commit|open to)\b", L):
         return text_or_choice("Yes", YES_RELOCATING, query="Yes")
-    # "OK to text me updates" consent -> tick only when the form marks it required
-    if _has(r"text (me|message)|\bsms\b|text updates|texts? about|via text|phone.{0,10}message.{0,10}opt.?in|message.?opt.?in", L) and \
-            not _has(r"marketing|promotion|newsletter|future (jobs|roles|opportunities)", L):
-        if req and prefs.get("consent_sms_updates_when_required"):
-            if kind == "checkbox":
-                return Answer("check", True, note="required SMS-updates consent (profile.form_preferences)")
-            if choice:
-                return Answer("choice", [r"^\s*(yes|i consent|i agree|ok|agree)"], note="required SMS-updates consent")
-        if choice and kind != "checkbox":
-            return Answer("choice", NO + [r"^\s*(opt out|do not|don'?t)"], note="declined optional text messages")
-        return Answer("skip", "optional SMS consent left unticked")
+    # Text-message / SMS consent (updates, alerts, marketing): opt out (profile.form_preferences.sms_opt_out, default on)
+    if is_sms_question(L):
+        opt_out = prefs.get("sms_opt_out", True)
+        if kind == "checkbox":
+            if req and opt_out:
+                bundled = " (bundled with other terms)" if _has(r"terms|privacy|policy|acknowledge|certify", L) else ""
+                return Answer("block", f"Form requires agreeing to text messages{bundled} — you opted out of SMS: “{label[:140]}”")
+            if req:
+                return Answer("check", True, note="required SMS consent (sms_opt_out is off)")
+            if f.get("value"):
+                return Answer("uncheck", note="pre-ticked SMS consent unticked (opted out)")
+            return Answer("skip", "SMS consent left unticked (opted out)")
+        if choice:
+            if opt_out or not req:
+                return Answer("choice", SMS_NO, note="declined text messages (opted out)")
+            return Answer("choice", [r"^\s*(yes|i consent|i agree|ok|agree)"], note="required SMS consent (sms_opt_out is off)")
+        return Answer("skip", "SMS question left blank (opted out)") if not req else Answer("block", f"Text-message question: “{label[:140]}”")
+    # "How should we contact you?" with an SMS/text option: prefer email
+    if choice and _has(r"(preferred|best) (way|method|means)[^?]{0,20}(contact|reach|communicat)|how (should|would you like|can) we (contact|reach|communicate)|"
+                       r"contact (method|preference)|communication (preference|method)|notification (preference|method)|how (would you like|do you want) to (be contacted|receive)", L) \
+            and any(re.search(r"\btexts?\b|\bsms\b|e-?mail", o, re.I) for o in (f.get("options") or [])):
+        return Answer("choice", [r"^\s*e-?mail(\s*only)?\s*$", r"\be-?mail\b(?!.{0,15}(text|sms|phone))", r"\be-?mail\b"], note="contact by email (SMS opted out)")
     if choice and _has(r"are you (currently )?(enrolled|a (current )?student|attending|pursuing)", L):
         return Answer("choice", YES)
     if _has(r"where (do|will) you (intend|plan|expect) to work|intend to work from|country (you will|you'll) work", L):
