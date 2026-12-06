@@ -15,6 +15,8 @@ classified once (table email_outcomes), so a status you set by hand on the dashb
 about that job arrives. Emails that were unread are marked unread again after reading. Generic "thanks for
 applying" receipts never change a status. Nothing from the mail is logged except subject/date/snippet, which go
 into outcome_note so you can see why a status changed.
+
+Searches cover regular Gmail messages only (never Spam or Trash); SMS and external ATS APIs are not ingested.
 """
 import argparse
 import asyncio
@@ -36,7 +38,7 @@ ATS_DOMAINS = ("myworkday.com", "greenhouse.io", "greenhouse-mail.io", "lever.co
                # added 2026-12-02: more ATS / scheduling / assessment senders (matched on the first label, e.g. "jobvite")
                "jobvite.com", "taleo.net", "successfactors.com", "avature.net", "paradox.ai", "rippling.com", "bamboohr.com",
                "applytojob.com", "breezy.hr", "pinpointhq.com", "goodtime.io", "calendly.com", "hackerearth.com", "pymetrics.com",
-               "byteboard.dev", "modernhire.com", "harver.com")
+               "byteboard.dev", "modernhire.com", "harver.com", "theinterviews.ai")
 RANK = {"waiting": 0, "rejected": 1, "assessment": 2, "interview": 3}
 LEGAL_SUFFIXES = {"inc", "llc", "ltd", "corp", "corporation", "co", "company"}
 STOP_WORDS = {"inc", "llc", "ltd", "corp", "corporation", "co", "company", "group", "the", "and", "of", "technologies",
@@ -144,15 +146,43 @@ def _norm(s: str) -> str:
 
 def company_terms(company: str) -> list[str]:
     """'Genuine Parts Company' -> ['genuine parts']; 'KLA' -> ['kla']. Used as whole-word matches."""
-    n = _norm(re.sub(r"\(.*?\)", "", company or ""))
-    words = [w for w in n.split() if w not in STOP_WORDS]
+    raw = re.sub(r"\(.*?\)", "", company or "")
+    raw = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", raw)
+    n = _norm(raw)
+    all_words = n.split()
+    words = [w for w in all_words if w not in STOP_WORDS]
     terms = []
-    if words:
+    if len(words) > 1 or len(all_words) == 1:
         terms.append(" ".join(words))       # 'Copart Technology' -> 'copart' (stop words removed)
-    full = [w for w in n.split() if w not in LEGAL_SUFFIXES]
+    full = [w for w in all_words if w not in LEGAL_SUFFIXES]
     if len(full) > 1:
-        terms.append("".join(full))         # 'Acme Labs Inc' -> 'acmelabs' (matches 'AcmeLabs')
+        terms.extend((" ".join(full), "".join(full)))
     return [t for t in dict.fromkeys(terms) if len(t) >= 3]
+
+
+def company_alias(company: str) -> str | None:
+    """A first-word alias for a multiword company; callers use it only when unique among tracked companies."""
+    raw = re.sub(r"\(.*?\)", "", company or "")
+    raw = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", raw)
+    all_words = _norm(raw).split()
+    identity = [w for w in all_words if w not in LEGAL_SUFFIXES]
+    words = [w for w in identity if w not in STOP_WORDS]
+    multiword = len(words) > 1 or (bool(words) and words[0] == identity[0] and len(identity) > 1) or \
+        (len(identity) == 1 and len(all_words) > 1)
+    return words[0] if multiword and len(words[0]) >= 4 else None
+
+
+def _company_alias_owners(companies: set[str]) -> dict[str, set[str]]:
+    owners: dict[str, set[str]] = {}
+    for company in companies:
+        terms = company_terms(company)
+        alias = company_alias(company)
+        if alias:
+            terms.append(alias)
+        for term in terms:
+            if " " not in term:
+                owners.setdefault(term, set()).add(company)
+    return owners
 
 
 def _hay(text: str) -> str:
@@ -185,13 +215,32 @@ def match_jobs(sender: str, subject: str, body: str, jobs: list[dict]) -> tuple[
     """Jobs this email is about, and whether the role itself was identified (vs. company only)."""
     hay = _hay(f"{sender} {subject} {body[:4000]}")
     by_co: dict[str, list[dict]] = {}
-    best_len = 0
+    matched_terms: dict[str, set[str]] = {}
     for j in jobs:
         for t in company_terms(j["company"]):
             if _term_in(t, hay):
                 by_co.setdefault(j["company"], []).append(j)
-                best_len = max(best_len, len(t))
+                matched_terms.setdefault(j["company"], set()).add(t)
                 break
+    alias_owners = _company_alias_owners({j["company"] for j in jobs if j.get("company")})
+    for company in list(by_co):
+        strong = any(" " in term or len(alias_owners.get(term, {company})) == 1
+                     for term in matched_terms[company])
+        if not strong:
+            del by_co[company]
+    if not by_co:
+        alias_hits = [(alias, next(iter(companies))) for alias, companies in alias_owners.items()
+                      if len(companies) == 1 and _term_in(alias, hay)]
+        if len(alias_hits) == 1:
+            alias, company = alias_hits[0]
+            candidates = [j for j in jobs if j["company"] == company]
+            if _term_in(alias, _hay(sender)):
+                words = set(_norm(f"{subject} {body[:4000]}").split())
+                scored = sorted(
+                    ((len(_title_words(j["title"]) & words) / max(1, len(_title_words(j["title"]))), j)
+                     for j in candidates), key=lambda x: -x[0])
+                if scored[0][0] >= 0.6 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+                    by_co[company] = [scored[0][1]]
     if not by_co:
         return [], False
     # several companies mentioned (e.g. a job-board digest): keep the one whose name is longest / in the sender
@@ -309,8 +358,12 @@ async def _read(tab, query: str, row: dict) -> str:
 
 
 def build_queries(jobs: list[dict], days: int) -> list[str]:
-    terms = sorted({t for j in jobs for t in company_terms(j["company"])[:1]})
-    base = f"newer_than:{days}d -from:me -in:sent"  # (-in:chats makes Gmail return nothing)
+    companies = {j["company"] for j in jobs if j.get("company")}
+    aliases = _company_alias_owners(companies)
+    terms = {t for j in jobs for t in company_terms(j["company"])}
+    terms.update(alias for alias, matches in aliases.items() if len(matches) == 1)
+    terms = sorted(terms)
+    base = f"newer_than:{days}d -from:me -in:sent -in:spam -in:trash"  # (-in:chats makes Gmail return nothing)
     qs = [f"{base} {{{' '.join('from:' + d for d in ATS_DOMAINS)}}}"]
     for i in range(0, len(terms), 10):
         chunk = " ".join(f'"{t}"' for t in terms[i:i + 10])
@@ -399,6 +452,11 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
             elif outcome is None:
                 stats["receipts"] += 1
                 log(f"[mail] keep waiting: “{r['subject'][:70]}” ({hits[0]['company']}) — receipt / no status change")
+            elif len(hits) > 1 and not role_known:
+                stats["untracked"] += 1
+                log(f"[mail] {outcome} email matched {hits[0]['company']} but not a specific role — no application status changed")
+                _remember(r, [], outcome, dry)
+                continue
             else:
                 note = _note(outcome, r["subject"], r["date"], r["snippet"] or body[:220], role_known, len(hits), hits[0]["company"])
                 for j in hits:
