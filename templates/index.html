@@ -44,7 +44,12 @@
   <!-- clean white body: filter + queue -->
   <main class="wrap py-5">
     <div class="toolbar">
-      <input type="hidden" id="source" name="source" value="">   <!-- all sources; ?source= still works on the routes -->
+      <select id="source" name="source" class="search" aria-label="Filter by source"
+              hx-get="/partials/tab/needs" hx-target="#tab-body" hx-trigger="change" hx-include="#search"
+              hx-on::config-request="event.detail.path='/partials/tab/'+currentTab()">
+        <option value="">All sources</option>
+        {% for key, label in source_labels.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+      </select>
       <input id="search" name="q" type="search" placeholder="Search company, role, reason" class="search" hx-include="#source"
              hx-trigger="input changed delay:300ms, search" hx-get="/partials/tab/needs" hx-target="#tab-body"
              hx-on::config-request="event.detail.path='/partials/tab/'+currentTab()">

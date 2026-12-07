@@ -66,7 +66,7 @@
     {% set bk = (j.blocker_reason | blocker_kind) if tab == 'needs' else None %}
     <tr {% if bk %}data-kind="{{ bk[0] }}"{% endif %}>
       <td class="job">
-        <div class="co">{{ j.company }}{% if j.source == 'simplify_summer2027' %} <span class="badge badge-simplify" title="Found on SimplifyJobs/Summer2027-Internships">Simplify</span>{% endif %}</div>
+        <div class="co">{{ j.company }}{% if j.source == 'simplify_summer2027' %} <span class="badge badge-simplify" title="Found on SimplifyJobs/Summer2027-Internships">Simplify</span>{% elif j.source == 'underclassmen_opportunities' %} <span class="badge badge-simplify" title="Found on cjxsez/underclassmen-opportunities">Underclassmen</span>{% endif %}</div>
         <a class="role" target="_blank" rel="noopener" href="{{ j.apply_url or j.source_url }}">{{ j.title }}</a>
         <div class="meta">{{ j.location or '—' }}{% if j.posted_date %} · posted {{ j.posted_date }}{% endif %}</div>
         {% if tab in ('needs', 'applied') %}{% include "_resume.html" %}{% endif %}

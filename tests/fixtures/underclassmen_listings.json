@@ -1,0 +1,58 @@
+[
+  {
+    "id": "listing-001",
+    "company_name": "Acme",
+    "title": "Software Engineering Intern",
+    "url": "https://jobs.example.com/acme/one?utm_source=underclassmen",
+    "locations": ["Austin, TX"],
+    "season": "Summer 2027",
+    "category": "Internship",
+    "opportunity_type": "Software Engineering",
+    "target_year": ["Freshman (1st year)", "Sophomore (2nd year)"],
+    "sponsorship": "Other",
+    "active": true,
+    "is_visible": true,
+    "date_posted": 1793577600,
+    "field": "Computer Science, Software Engineering"
+  },
+  {
+    "id": "listing-002",
+    "company_name": "Acme",
+    "title": "Software Engineer Intern (Summer)",
+    "url": "https://jobs.example.com/acme/one",
+    "locations": ["Austin, TX"],
+    "category": "Internship",
+    "target_year": ["Freshman (1st year)"],
+    "sponsorship": "Other",
+    "active": true,
+    "is_visible": true
+  },
+  {
+    "id": "listing-003",
+    "company_name": "Secure Systems",
+    "title": "Software Engineering Intern",
+    "url": "https://jobs.example.com/secure/one",
+    "locations": ["Boston, MA"],
+    "category": "Internship",
+    "target_year": ["Sophomore (2nd year)"],
+    "sponsorship": "U.S. Citizenship is Required",
+    "active": true,
+    "is_visible": true
+  },
+  {
+    "id": "listing-004",
+    "company_name": "Closed Company",
+    "title": "Closed Internship",
+    "url": "https://jobs.example.com/closed",
+    "active": false,
+    "is_visible": true
+  },
+  {
+    "id": "listing-005",
+    "company_name": "Hidden Company",
+    "title": "Hidden Internship",
+    "url": "https://jobs.example.com/hidden",
+    "active": true,
+    "is_visible": false
+  }
+]

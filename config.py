@@ -41,7 +41,12 @@ FRESHMAN_TEXT_RX = r"(?i)freshm[ae]n|underclass\w*|first[- ]year (undergrad\w*|s
 # --- Extra discovery sources ------------------------------------------------
 # SimplifyJobs/Summer2027-Internships (public GitHub list). Listings link straight to the employer, so they enter as
 # RESOLVED and go through the normal JD filter -> tailoring -> applier -> Needs Me pipeline.
-SOURCES = {"intern_list": True, "simplify_summer2027": True}
+SOURCES = {"intern_list": True, "simplify_summer2027": True, "underclassmen_opportunities": True}
+SOURCE_LABELS = {
+    "intern_list": "Intern-list",
+    "simplify_summer2027": "Simplify",
+    "underclassmen_opportunities": "Underclassmen Opportunities",
+}
 SIMPLIFY_LISTINGS_URL = "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json"
 SIMPLIFY_CACHE = DATA_DIR / "cache" / "simplify_listings.json"      # git-ignored (data/*)
 SIMPLIFY_DAYS_WINDOW = 30            # only listings posted within this many days
@@ -50,6 +55,10 @@ SIMPLIFY_CATEGORIES = {"Software", "Software Engineering", "AI/ML/Data", "Data S
 # add any of: "Hardware", "Product", "Product Management", "Quant", "Quantitative Finance"
 SIMPLIFY_ALLOW_ADVANCED = False      # True = keep 🎓 advanced-degree-only roles
 SIMPLIFY_FILTER_LIMIT = 60           # Simplify jobs whose JD is read per run (highest rank first)
+UNDERCLASSMEN_LISTINGS_URL = (
+    "https://raw.githubusercontent.com/cjxsez/underclassmen-opportunities/main/.github/scripts/listings.json"
+)
+UNDERCLASSMEN_CACHE = DATA_DIR / "cache" / "underclassmen_listings.json"  # git-ignored (data/*)
 
 # --- Volume / pacing --------------------------------------------------------
 DAYS_WINDOW = 14             # only ingest listings posted within this many days

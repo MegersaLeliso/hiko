@@ -46,6 +46,12 @@ async def main(a):
                 await asyncio.to_thread(simplify_source.scout, False, log)
             except Exception as e:
                 log(f"[simplify] skipped this run: {type(e).__name__}: {str(e)[:160]}")
+        if SOURCES.get("underclassmen_opportunities"):
+            import underclassmen_source
+            try:
+                await asyncio.to_thread(underclassmen_source.scout, log)
+            except Exception as e:
+                log(f"[underclassmen] skipped this run: {type(e).__name__}: {str(e)[:160]}")
     async with async_playwright() as pw:
         ctx = await open_context(pw, headless=HEADLESS_RESOLVE)
         await resolve_urls(ctx, log, limit=a.resolve_limit)

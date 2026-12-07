@@ -329,9 +329,10 @@ async def run_filter(ctx, log=print):
                           blocker_reason="Could not load the job description to verify eligibility")
             continue
         overridden = (job.get("filter_reason") or "").startswith("(overridden")
-        reason = None if overridden else (check_location(job["location"], job["work_model"], job.get("apply_url") or "", text)
+        eligibility_text = f"{text}\n{job.get('qualifications') or ''}"
+        reason = None if overridden else (check_location(job["location"], job["work_model"], job.get("apply_url") or "", eligibility_text)
                                           or check_grad_tag(job.get("graduate_time"), text)
-                                          or check_text(f"{job['title']}.\n{text}", job["title"]))
+                                          or check_text(f"{job['title']}.\n{eligibility_text}", job["title"]))
         if reason:
             db.update_job(job["id"], status="FILTERED_OUT", filter_reason=reason, jd_text=text[:50_000])
             log(f"[filter] OUT  {job['company']} – {job['title']}: {reason[:90]}")

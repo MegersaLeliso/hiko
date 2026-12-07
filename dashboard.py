@@ -23,7 +23,8 @@ import db
 import mail_check
 from applier import approve_site, approved_sites
 from ats.wizard import site_key
-from config import DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT, SCREENSHOT_DIR
+from config import (DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT,
+                    SCREENSHOT_DIR, SOURCE_LABELS)
 
 app = FastAPI()
 templates = Jinja2Templates(directory=str(ROOT / "templates"))
@@ -258,7 +259,9 @@ def toggle_autorun(request: Request):
 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
-    return templates.TemplateResponse(request, "index.html", {"tabs": TABS, "m": momentum(), "s": stats()})
+    return templates.TemplateResponse(request, "index.html", {
+        "tabs": TABS, "m": momentum(), "s": stats(), "source_labels": SOURCE_LABELS,
+    })
 
 
 @app.get("/partials/header", response_class=HTMLResponse)
@@ -303,7 +306,7 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
     if q:
         sql += " AND (company LIKE ? OR title LIKE ? OR filter_reason LIKE ? OR blocker_reason LIKE ? OR outcome_note LIKE ?)"
         args = [f"%{q}%"] * 5
-    if source in ("intern_list", "simplify_summer2027"):
+    if source in SOURCE_LABELS:
         with db.connect() as c:
             has_src = any(r[1] == "source" for r in c.execute("PRAGMA table_info(jobs)"))
         if has_src:
