@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from ats import captcha, email_verify, icims, landing, oracle, workday
 from ats.accounts import password_auth
 from ats.core import CONFIRM_RX, Blocked, fill_form, hard_blockers, scan
-from ats.google_sso import find_google_button, google_sign_in
+from ats.google_sso import SSO_DOWN_KEY, find_google_button, google_sign_in, idp_host, sso_expired_message
 from config import WIZARD_MAX_STEPS
 
 SINGLE_PAGE_ATS = re.compile(r"greenhouse\.io|jobs\.lever\.co|ashbyhq\.com")
@@ -366,6 +366,11 @@ async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: 
     for step in range(1, WIZARD_MAX_STEPS + 1):
         if SINGLE_PAGE_ATS.search(urlsplit(page.url).netloc):
             raise Handover(page.url)
+        if idp_host(page.url):      # identity-provider login page (OneLogin/Okta…): a password wall, never an application step
+            if any("Continue with Google" in l for l in log):          # reached through Google SSO: the school session expired
+                ctx.__dict__[SSO_DOWN_KEY] = sso_expired_message(idp_host(page.url))
+                raise Blocked(ctx.__dict__[SSO_DOWN_KEY])
+            raise Blocked(f"Sign-in page of an identity provider ({idp_host(page.url)}) — not an application form; apply manually")
         host_adapter = workday if "myworkday" in page.url else icims if "icims.com" in page.url else \
             oracle if "oraclecloud.com" in page.url else None
         if host_adapter and host_adapter is not adapter:      # e.g. Eightfold 'Apply Now' -> Workday tab
@@ -403,9 +408,16 @@ async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: 
             await settle(page)
             continue
         if await find_google_button(target) and LOGIN_TEXT_RX.search(body):
-            await google_sign_in(ctx, page, email, log)
-            await settle(page)
-            continue
+            if not ctx.__dict__.get(SSO_DOWN_KEY):
+                await google_sign_in(ctx, page, email, log)
+                await settle(page)
+                continue
+            # school SSO already failed this run: try the site's own e-mail/password account instead of Google
+            log.append("auth  skipping Google sign-in (school SSO session expired earlier this run)")
+            if await password_auth(target, email, state, log):
+                await settle(page)
+                continue
+            raise Blocked(ctx.__dict__[SSO_DOWN_KEY])
         if await password_auth(target, email, state, log):
             await settle(page)
             continue

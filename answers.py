@@ -858,7 +858,8 @@ def resolve(f: dict, p: dict) -> Answer:
     if _has(r"\bsat\b", L):
         return Answer("text", edu["sat_score"]) if req and not choice else optional_skip()
     if _has(r"(which|what) (college|university|school|college/university|university/college)\w* (did|do) you (currently )?attend|"
-            r"(college|university|school) (you )?(currently )?attend", L) and not _has(r"high school|year|when|how long", L):
+            r"(college|university|school|institution) (you )?(are )?(currently )?attend(ing)?\b|"
+            r"(which|what) (college|university|school)\w* are you (currently )?attending", L) and not _has(r"high school|year|when|how long", L):
         return text_or_choice(edu["university"], [rf"^{_uni(edu)[0]}$", _uni(edu)[1], r"^other\b"], query=_uni(edu)[2])
     if _has(r"school|university|college|institution", L) and not _has(r"high school|year|standing|level|graduat|attend|enrolled|are you", L):
         return text_or_choice(edu["university"], [rf"^{_uni(edu)[0]}$", _uni(edu)[1], r"^other\b.*(not listed|school)", r"^(school )?not listed"], query=_uni(edu)[2])

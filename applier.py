@@ -256,7 +256,8 @@ async def _single_page(page, url, ats, profile, log):
 
 async def prepare_resume(job: dict, profile: dict, log: list) -> int | None:
     """Per-application résumé (TAILOR_MODE): build + verify + record a tailored PDF.
-    shadow: record it, keep uploading the master.  on: upload it; any failure / escalation -> Needs Me (no fallback)."""
+    shadow: record it, keep uploading the master.  on: upload it; a build failure or a fit escalation -> Needs Me;
+    no readable job description -> the master résumé (nothing to tailor from)."""
     import resume_render, resumes_db, tailor
     mode = TAILOR_MODE
     if (job.get("resume_mode") or "auto") == "master":
@@ -281,6 +282,11 @@ async def prepare_resume(job: dict, profile: dict, log: list) -> int | None:
     if plan.escalate:
         log.append(f"resume needs review: {plan.escalate}")
     if mode == "on":
+        if plan.escalate.startswith(tailor.NO_JD_ESCALATION):
+            # nothing to tailor FROM (the posting text could not be read): the master résumé is the truthful default.
+            # Fit escalations (hard requirements / missing skills) still go to Needs Me below.
+            log.append("resume no readable job description — uploading the master résumé instead of a tailored one")
+            return vid
         if plan.escalate:
             raise Blocked(f"Résumé tailoring: {plan.escalate}")
         profile["_job"]["resume_path"] = str(r.pdf)
@@ -519,8 +525,35 @@ async def run_applier_passes(pw, live: bool, job_id: int | None = None, limit: i
     await ctx.close()
 
 
+# a submission may already have gone through for these: never re-queue them automatically
+MAYBE_SUBMITTED_RX = re.compile(db.SUBMITTED_RX.pattern + r"|CAPTCHA after Submit|took longer than|clicked Submit|"
+                                r"Submit already went through|dialog opened at Submit", re.I)
+
+
+def requeue_needs_me(pattern: str, apply: bool = False, to: str = "ELIGIBLE") -> list[dict]:
+    """Needs Me jobs whose blocker matches `pattern` (regex) -> back to ELIGIBLE (retry the form) or RESOLVED (re-read the
+    job description through the filter first) so the next run retries them.
+    Lists only unless `apply`. Skips anything that may already have been submitted."""
+    rx = re.compile(pattern, re.I)
+    with db.connect() as c:
+        rows = [dict(r) for r in c.execute("SELECT id, company, title, blocker_reason, run_log, apply_url FROM jobs "
+                                            "WHERE status='NEEDS_YOU'")]
+    picked = [r for r in rows if rx.search(r["blocker_reason"] or "") and r["apply_url"]
+              and not MAYBE_SUBMITTED_RX.search(f"{r['blocker_reason'] or ''}\n{r['run_log'] or ''}")]
+    if apply:
+        for r in picked:
+            db.update_job(r["id"], status=to, blocker_reason=None)
+    return picked
+
+
 async def _main(a):
     db.init_db()
+    if a.requeue:
+        picked = requeue_needs_me(a.requeue, apply=a.yes, to=a.requeue_to)
+        for r in picked:
+            print(f"  #{r['id']:<5} {r['company'][:28]:<28} {(r['blocker_reason'] or '')[:90]}")
+        print(f"{len(picked)} Needs Me job(s) {'re-queued as ' + a.requeue_to if a.yes else 'match (add --yes to re-queue them)'}")
+        return
     if a.approvals or a.approve:
         if a.approve:
             approve_site(a.approve)
@@ -551,4 +584,8 @@ if __name__ == "__main__":
     ap.add_argument("--limit", type=int, default=MAX_APPLY_PER_RUN)
     ap.add_argument("--approve", metavar="SITE", help="approve a site type for --live (e.g. workday, icims, site:careers.ibm.com)")
     ap.add_argument("--approvals", action="store_true", help="list site types approved for --live")
+    ap.add_argument("--requeue", metavar="REGEX", help="list Needs Me jobs whose reason matches REGEX (re-queue them with --yes)")
+    ap.add_argument("--yes", action="store_true", help="with --requeue: really move them")
+    ap.add_argument("--requeue-to", choices=("ELIGIBLE", "RESOLVED"), default="ELIGIBLE",
+                    help="RESOLVED = re-read the job description through the filter before applying")
     asyncio.run(_main(ap.parse_args()))

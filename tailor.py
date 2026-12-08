@@ -78,6 +78,15 @@ YEARS_RX = re.compile(r"\b(\d+)\+?\s*(?:-\s*\d+\s*)?years?\s+(?:of\s+)?(?:profes
                       r"(?:work |software |development |engineering )*experience\b", re.I)
 JD_SIGNAL_RX = re.compile(r"responsibilit|qualification|requirement|what you('ll)? (do|bring|need)|about the (role|team|job)|"
                           r"you will|skills|experience with|currently (enrolled|pursuing)", re.I)
+NO_JD_ESCALATION = "No usable job description was captured"
+
+
+def jd_usable(text: str) -> bool:
+    """Enough real posting text to tailor from / judge eligibility (not a cookie banner, login wall or careers landing page)."""
+    t = _norm(text)
+    return len(t) >= 300 and len(JD_SIGNAL_RX.findall(t)) >= 2
+
+
 HARD_RX = re.compile(r"\b(must (have|be proficient|possess)|required:|is required|are required|mandatory)\b", re.I)
 
 
@@ -255,8 +264,8 @@ def plan_for(job: dict, cand: dict | None = None) -> Plan:
                 projects=projects, experience=experience, leadership=leadership, coursework_current=current,
                 coursework_planned=planned, planned_term=planned_term, section_order=order,
                 missing_required=miss_req, missing_preferred=miss_pref, hard_blockers=blockers, score=score)
-    if len(jd) < 300 or len(JD_SIGNAL_RX.findall(jd)) < 2:
-        plan.escalate = "No usable job description was captured (login/cookie page or too short) — can't tailor safely"
+    if not jd_usable(jd):
+        plan.escalate = f"{NO_JD_ESCALATION} (login/cookie page or too short) — can't tailor safely"
     elif blockers:
         plan.escalate = f"Hard requirement you may not meet: “{blockers[0][:160]}”"
     elif len(miss_req) >= 2 and not hits_req:

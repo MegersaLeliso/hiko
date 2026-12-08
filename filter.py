@@ -262,6 +262,15 @@ def check_text(text: str, title: str = "") -> str | None:
 # ---------------------------------------------------------------------------------------------
 # Stage runner: fetch JD from employer page
 # ---------------------------------------------------------------------------------------------
+JD_FRAME_RX = re.compile(r"greenhouse|lever|ashby|workday|smartrecruiters|icims\.com|jobvite|eightfold|paycor|ultipro|ukg\.net|"
+                         r"bamboohr|workable|rippling", re.I)
+# a dead posting: the employer's page says the job is gone (only trusted when no real job description came with it)
+GONE_RX = re.compile(r"page (you are|you're) looking for (doesn.?t|does not|no longer) exist|"
+                     r"(job|position|posting|requisition|opportunity) (you (are|were|'re) looking for )?(is|has been) "
+                     r"(no longer (available|open|active)|closed|filled|removed|expired)|"
+                     r"no longer accepting applications|this job (has )?expired|job not found|position (has been )?filled", re.I)
+
+
 async def extract_jd_text(page, url: str) -> str:
     await page.goto(url, wait_until="domcontentloaded")
     try:
@@ -269,9 +278,9 @@ async def extract_jd_text(page, url: str) -> str:
     except Exception:
         pass
     texts = [await page.inner_text("body")]
-    # Greenhouse/Ashby/Lever pages are sometimes embedded in a company site via iframe
+    # ATS postings are often embedded in a company site via iframe (iCIMS always puts the JD in icims_content_iframe)
     for fr in page.frames[1:]:
-        if re.search(r"greenhouse|lever|ashby|workday|smartrecruiters", fr.url):
+        if JD_FRAME_RX.search(fr.url) or fr.name == "icims_content_iframe":
             try:
                 texts.append(await fr.inner_text("body"))
             except Exception:
@@ -279,6 +288,15 @@ async def extract_jd_text(page, url: str) -> str:
     return "\n".join(texts)
 
 
+
+
+def posting_gone(text: str) -> str | None:
+    """'Posting closed: “The page you are looking for doesn't exist”' when the page is a dead-job notice, not a JD."""
+    import tailor
+    m = GONE_RX.search(text or "")
+    if m and not tailor.jd_usable(text):
+        return f"Posting closed: “{m.group(0)[:100]}”"
+    return None
 
 
 def check_grad_tag(graduate_time: str | None, text: str = "") -> str | None:
@@ -329,6 +347,11 @@ async def run_filter(ctx, log=print):
                           blocker_reason="Could not load the job description to verify eligibility")
             continue
         overridden = (job.get("filter_reason") or "").startswith("(overridden")
+        gone = posting_gone(text)
+        if gone and not overridden:
+            db.update_job(job["id"], status="FILTERED_OUT", filter_reason=gone, jd_text=text[:50_000])
+            log(f"[filter] OUT  {job['company']} – {job['title']}: {gone[:90]}")
+            continue
         eligibility_text = f"{text}\n{job.get('qualifications') or ''}"
         reason = None if overridden else (check_location(job["location"], job["work_model"], job.get("apply_url") or "", eligibility_text)
                                           or check_grad_tag(job.get("graduate_time"), text)

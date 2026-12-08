@@ -8,7 +8,7 @@ import re
 
 from ats import landing
 from ats.core import Blocked
-from ats.google_sso import find_google_button, google_sign_in
+from ats.google_sso import SSO_DOWN_KEY, find_google_button, google_sign_in
 from ats import email_verify
 from ats.accounts import VERIFY_RX, need_password
 
@@ -68,7 +68,7 @@ async def handle_auth(ctx, page, target, profile, log) -> bool:
         raise Blocked("Could not sign in to Workday after 3 tries" + (f": {' | '.join(e.strip() for e in err)[:200]}" if err else ""))
     state["wd_tries"] = tries + 1
 
-    if await find_google_button(page) and not state.get("wd_google_tried"):
+    if await find_google_button(page) and not state.get("wd_google_tried") and not ctx.__dict__.get(SSO_DOWN_KEY):
         state["wd_google_tried"] = True
         await google_sign_in(ctx, page, email, log)
         return True

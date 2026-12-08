@@ -8,6 +8,7 @@ Safety rules:
   * if Google asks for a password / 2FA, or the school's admin blocks the app -> NEEDS_YOU.
 """
 import re
+from urllib.parse import urlsplit
 
 from ats.core import Blocked
 
@@ -15,6 +16,22 @@ GOOGLE_BTN_RX = re.compile(r"\b(continue|sign ?in|log ?in|sign ?up|apply|registe
 SENSITIVE_SCOPES = re.compile(
     r"google drive|\bdrive\b|gmail|read, compose|send email|calendar|contacts|google docs|sheets|photos|youtube|"
     r"see, edit|manage your|delete", re.I)
+# A school Google account hands sign-in to the school's identity provider (e.g. vassar.onelogin.com). When that session
+# has expired, Google SSO lands on the IdP's password page: never something the bot should fill. Stop at once.
+IDP_HOST_RX = re.compile(r"(^|\.)(onelogin\.com|okta\.com|oktapreview\.com|duosecurity\.com|login\.microsoftonline\.com)$|"
+                         r"^(adfs|shibboleth|idp|cas|sso|login|weblogin)\.[a-z0-9.-]+\.edu$", re.I)
+SSO_DOWN_KEY = "_bot_sso_down"          # ctx flag: Google SSO hit the school login page once this run -> stop using it
+
+
+def idp_host(url: str) -> str | None:
+    """'https://vassar.onelogin.com/login2/?…' -> 'vassar.onelogin.com' (an identity-provider login page), else None."""
+    host = urlsplit(url or "").netloc.lower().split(":")[0]
+    return host if host and IDP_HOST_RX.search(host) else None
+
+
+def sso_expired_message(host: str) -> str:
+    return (f"Google sign-in sent the bot to your school login page ({host}) — the school SSO session in the bot browser "
+            "has expired. Run `./run.sh login`, sign in to Google + your school login (tick “Remember me”), then re-run")
 
 
 async def find_google_button(page):
@@ -41,6 +58,8 @@ async def google_sign_in(ctx, page, email: str, log: list) -> bool:
     btn = await find_google_button(page)
     if not btn:
         return False
+    if ctx.__dict__.get(SSO_DOWN_KEY):
+        raise Blocked(ctx.__dict__[SSO_DOWN_KEY])        # already failed this run: don't spend minutes per job on it
     log.append("auth  clicking 'Continue with Google'")
     start_url = page.url
     popup = None
@@ -61,6 +80,11 @@ async def google_sign_in(ctx, page, email: str, log: list) -> bool:
         await page.wait_for_timeout(750)
         if g.is_closed():
             break
+        host = idp_host(g.url)
+        if host:
+            ctx.__dict__[SSO_DOWN_KEY] = sso_expired_message(host)
+            log.append(f"auth  Google SSO redirected to the school login page {host} — session expired")
+            raise Blocked(ctx.__dict__[SSO_DOWN_KEY])
         if "accounts.google.com" not in g.url:
             if popup is not None:
                 continue                      # popup still loading / closing
