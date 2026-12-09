@@ -30,7 +30,7 @@
       <nav class="tabbar" id="tabs">
         {% for key, t in tabs.items() %}
         <button data-tab="{{ key }}" type="button"
-                hx-get="/partials/tab/{{ key }}" hx-target="#tab-body" hx-include="#search,#source"
+                hx-get="/partials/tab/{{ key }}" hx-target="#tab-body" hx-include="#search,#source" hx-sync="#tab-body:replace"
                 onclick="selectTab(this)" aria-selected="{{ 'true' if loop.first else 'false' }}"
                 class="tab {{ 'is-active' if loop.first }} {{ 'tab-link' if key == 'filtered' }}"
                 {% if key == 'applied' %}title="Submitted applications (dry-run-ready jobs are listed here too)"{% endif %}>
@@ -45,16 +45,16 @@
   <main class="wrap py-5">
     <div class="toolbar">
       <select id="source" name="source" class="search" aria-label="Filter by source"
-              hx-get="/partials/tab/needs" hx-target="#tab-body" hx-trigger="change" hx-include="#search"
+              hx-get="/partials/tab/needs" hx-target="#tab-body" hx-trigger="change" hx-include="#search" hx-sync="#tab-body:replace"
               hx-on::config-request="event.detail.path='/partials/tab/'+currentTab()">
         <option value="">All sources</option>
         {% for key, label in (source_labels | default({})).items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
       </select>
       <input id="search" name="q" type="search" placeholder="Search company, role, reason" class="search" hx-include="#source"
-             hx-trigger="input changed delay:300ms, search" hx-get="/partials/tab/needs" hx-target="#tab-body"
+             hx-trigger="input changed delay:300ms, search" hx-get="/partials/tab/needs" hx-target="#tab-body" hx-sync="#tab-body:replace"
              hx-on::config-request="event.detail.path='/partials/tab/'+currentTab()">
     </div>
-    <div id="tab-body" class="mt-4" hx-get="/partials/tab/needs" hx-trigger="load"></div>
+    <div id="tab-body" class="mt-4" hx-get="/partials/tab/needs" hx-trigger="load" hx-sync="this:replace" aria-live="polite"></div>
   </main>
 <script>
 // keep the run-log panel open/closed across the 4s refresh
@@ -66,6 +66,30 @@ document.addEventListener('htmx:afterSwap', e => {
 // close an open ⋯ menu when clicking elsewhere
 document.addEventListener('click', e => {
   document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; });
+});
+// ---- tab body: never leave the previous view on screen under a different selected tab
+const TAB_LABELS = {needs: 'Needs Me', applied: 'Applied', filtered: 'Filtered out'};
+function isTabBody(e) { const t = e.detail.target || e.detail.elt; return t && t.id === 'tab-body'; }
+function showTabError(detail) {
+  const body = document.getElementById('tab-body');
+  const tab = currentTab(), xhr = detail && detail.xhr;
+  const why = xhr && xhr.status ? 'the server answered ' + xhr.status : 'the dashboard could not be reached';
+  body.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'empty tab-error'; box.setAttribute('role', 'alert'); box.dataset.view = tab;
+  box.innerHTML = '<div class="font-display text-lg font-semibold"></div><div class="meta mt-1"></div>' +
+                  '<button type="button" class="btn btn-sm mt-3">Try again</button>';
+  box.children[0].textContent = 'Could not load ' + (TAB_LABELS[tab] || tab);
+  box.children[1].textContent = why + ' — if you just updated the bot, restart the dashboard (./run.sh dashboard).';
+  box.querySelector('button').onclick = () => goTab(tab);
+  body.appendChild(box);
+}
+document.addEventListener('htmx:responseError', e => { if (isTabBody(e)) showTabError(e.detail); });
+document.addEventListener('htmx:sendError', e => { if (isTabBody(e)) showTabError(e.detail); });
+document.addEventListener('htmx:afterSwap', e => {
+  if (e.detail.target.id !== 'tab-body') return;
+  const v = e.detail.target.querySelector('[data-view]');
+  if (v && v.dataset.view !== currentTab()) goTab(currentTab());   // a late answer for another tab: load the selected one
 });
 function currentTab() {
   const t = document.querySelector('.tab.is-active');

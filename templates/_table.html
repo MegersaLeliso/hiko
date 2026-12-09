@@ -1,3 +1,4 @@
+<div class="tab-view" data-view="{{ tab }}">
 {% if tab == 'needs' %}
 {% set counts = {} %}
 {% for j in jobs %}{% set k = (j.blocker_reason | blocker_kind)[0] %}{% set _ = counts.update({k: (counts.get(k) or 0) + 1}) %}{% endfor %}
@@ -119,3 +120,4 @@
 </table>
 </div>
 {% endif %}
+</div>
