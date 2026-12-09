@@ -130,13 +130,37 @@ def guess_company(subject: str) -> str:
 
 
 def untracked_invites(days: int = 14) -> list[dict]:
-    """Interview / assessment emails that no tracked application matched (newest first)."""
+    """Interview / assessment emails that no tracked application matched, for the dashboard (newest first).
+    'Remove'd ones are hidden for good; 'Keep'-ed ones stay listed (marked kept) even after the `days` window."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
     with db.connect() as c:
-        rows = c.execute("SELECT outcome, subject, mail_date, processed_at FROM email_outcomes WHERE job_ids='[]' "
-                         "AND outcome IN ('interview','assessment') AND processed_at > ? ORDER BY processed_at DESC", (since,))
-        return [{"outcome": o, "subject": subj or "", "when": d or "", "company": guess_company(subj or "")}
-                for o, subj, d, _ in rows]
+        rows = c.execute("SELECT e.msg_key, e.outcome, e.subject, e.mail_date, e.processed_at, r.decision "
+                         "FROM email_outcomes e LEFT JOIN invite_reviews r ON r.msg_key = e.msg_key "
+                         "WHERE e.job_ids='[]' AND e.outcome IN ('interview','assessment') "
+                         "AND COALESCE(r.decision, '') != 'removed' AND (e.processed_at > ? OR r.decision = 'kept') "
+                         "ORDER BY e.processed_at DESC", (since,))
+        return [{"key": k, "outcome": o, "subject": subj or "", "when": d or "", "company": guess_company(subj or ""),
+                 "kept": dec == "kept"} for k, o, subj, d, _, dec in rows]
+
+
+def review_invite(msg_key: str, decision: str) -> bool:
+    """Keep / Remove an unlinked invite (dashboard buttons). Only touches invite_reviews — never a job's outcome.
+    Returns False if `msg_key` is not an unlinked invite (nothing stored)."""
+    if decision not in db.INVITE_DECISIONS:
+        raise ValueError(f"bad decision {decision}")
+    with db.connect() as c:
+        hit = c.execute("SELECT 1 FROM email_outcomes WHERE msg_key=? AND job_ids='[]' "
+                        "AND outcome IN ('interview','assessment')", (msg_key,)).fetchone()
+        if not hit:
+            return False
+        c.execute("INSERT OR REPLACE INTO invite_reviews (msg_key, decision, decided_at) VALUES (?,?,?)",
+                  (msg_key, decision, db.now()))
+    return True
+
+
+def removed_invite_keys() -> set[str]:
+    with db.connect() as c:
+        return {k for (k,) in c.execute("SELECT msg_key FROM invite_reviews WHERE decision='removed'")}
 
 
 # --- matching mail -> applied jobs ----------------------------------------------------------------------------

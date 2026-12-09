@@ -351,6 +351,18 @@ def set_outcome(request: Request, job_id: int, outcome: str = Form(...)):
 MAIL_LOG = LOG_DIR / "mail_check.log"
 
 
+@app.post("/invites/review", response_class=HTMLResponse)
+def review_invite(request: Request, key: str = Form(...), decision: str = Form(...)):
+    """Keep / Remove an invite email not linked to a tracked application. Only invite_reviews changes:
+    no job row (and so no Interviews / Waiting count) is touched. Returns the refreshed invites section."""
+    import email_tracker
+    if decision not in db.INVITE_DECISIONS:
+        return HTMLResponse("bad decision", status_code=400)
+    if not email_tracker.review_invite(key, decision):
+        return HTMLResponse("unknown invite", status_code=404)
+    return templates.TemplateResponse(request, "_invites.html", {"untracked": _untracked_invites()})
+
+
 def _untracked_invites() -> list[dict]:
     import email_tracker
     try:

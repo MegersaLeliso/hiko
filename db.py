@@ -129,6 +129,14 @@ CREATE TABLE IF NOT EXISTS email_outcomes (      -- one row per Gmail thread alr
     processed_at TEXT NOT NULL
 );
 """
+INVITE_REVIEW_SCHEMA = """
+CREATE TABLE IF NOT EXISTS invite_reviews (      -- your Keep / Remove choice for an invite email not linked to an application
+    msg_key    TEXT PRIMARY KEY,                  -- email_outcomes.msg_key (kept separate: email checks rewrite that table)
+    decision   TEXT NOT NULL,                     -- kept | removed
+    decided_at TEXT NOT NULL
+);
+"""
+INVITE_DECISIONS = ("kept", "removed")
 DIGEST_SCHEMA = """
 CREATE TABLE IF NOT EXISTS digest_runs (         -- one row per local day: claimed before sending, so it goes out once
     day        TEXT PRIMARY KEY,                  -- YYYY-MM-DD (New York)
@@ -154,6 +162,7 @@ def init_db():
     with connect() as c:
         c.executescript(SCHEMA)
         c.executescript(EMAIL_SCHEMA)
+        c.executescript(INVITE_REVIEW_SCHEMA)
         c.executescript(DIGEST_SCHEMA)
         c.executescript(RESUME_SCHEMA)
         c.executescript(SOURCE_RUNS_SCHEMA)

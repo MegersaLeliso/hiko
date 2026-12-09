@@ -1,0 +1,33 @@
+{# Invite emails no tracked application matched. Keep = acknowledged (stays listed, marked kept); Remove = hidden for good.
+   Swapped in place by POST /invites/review; never changes a job's outcome. #}
+<section id="invites" class="invites{% if not untracked %} is-empty{% endif %}" aria-labelledby="invites-h">
+{% if untracked %}
+  {% set open = untracked | rejectattr('kept') | list %}
+  <div class="invites-head">
+    <h3 id="invites-h" class="text-sm font-semibold">Invite emails not linked to a tracked application</h3>
+    <span class="meta">{{ open|length }} to review{% if untracked|length > open|length %} · {{ untracked|length - open|length }} kept{% endif %} — applied elsewhere, or the sender / company name differs</span>
+  </div>
+  <ul class="invites-list">
+    {% for u in untracked %}
+    <li class="invite{% if u.kept %} is-kept{% endif %}">
+      <div class="invite-body">
+        <div class="invite-co">
+          <strong>{{ u.company }}</strong>
+          <span class="badge badge-{{ u.outcome }}">{% if u.outcome == 'interview' %}<span class="star" aria-hidden="true">★</span> Interview{% else %}Assessment{% endif %}</span>
+          {% if u.kept %}<span class="badge badge-kept">Kept</span>{% endif %}
+        </div>
+        <div class="invite-subj" title="{{ u.subject }}">“{{ u.subject[:160] }}”</div>
+        <div class="meta">{{ u.when or 'date unknown' }}</div>
+      </div>
+      <div class="invite-actions">
+        {% if not u.kept %}<button class="btn btn-sm" hx-post="/invites/review" hx-target="#invites" hx-swap="outerHTML"
+                hx-vals='{{ {"key": u.key, "decision": "kept"} | tojson }}' title="Keep it listed (marked as kept)">Keep</button>{% endif %}
+        <button class="btn btn-sm btn-remove" hx-post="/invites/review" hx-target="#invites" hx-swap="outerHTML"
+                hx-vals='{{ {"key": u.key, "decision": "removed"} | tojson }}' title="Hide this invite for good (does not change any application)"
+                hx-confirm="Remove this invite from the list? It stays hidden after reloads and email checks.">Remove</button>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+{% endif %}
+</section>
