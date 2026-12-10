@@ -1,0 +1,38 @@
+# Trimmed copy of ggambhirdev/shelf companies.yaml (Apache-2.0) shapes, for offline tests.
+- name: Acme Cloud
+  slug: acmecloud
+  ats: greenhouse
+
+- name: Leverly
+  slug: leverly
+  ats: lever
+
+- name: Ashworks
+  slug: ashworks
+  ats: ashby
+
+- name: SmartCo
+  slug: SmartCo1
+  ats: smartrecruiters
+
+- name: Gone Board
+  slug: goneboard
+  ats: greenhouse
+
+- name: Dead Board
+  slug: deadboard
+  ats: lever
+  unresponsive: true
+
+- name: BigWorkday
+  ats: workday
+  workday: {tenant: big, dc: wd5, site: External}
+
+- name: Bespoke
+  ats: direct
+
+- name: Acme Cloud duplicate entry
+  slug: acmecloud
+  ats: greenhouse
+
+- just a string entry

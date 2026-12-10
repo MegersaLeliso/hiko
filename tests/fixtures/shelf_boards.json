@@ -1,0 +1,37 @@
+{
+  "greenhouse:acmecloud": {"jobs": [
+    {"id": 1001, "title": "Software Engineering Intern (Summer 2027)", "location": {"name": "New York, NY"},
+     "updated_at": "RECENT", "absolute_url": "https://acme.example.com/careers?gh_jid=1001"},
+    {"id": 1002, "title": "Internal Audit Manager", "location": {"name": "New York, NY"}, "updated_at": "RECENT",
+     "absolute_url": "https://boards.greenhouse.io/acmecloud/jobs/1002"},
+    {"id": 1003, "title": "Marketing Intern", "location": {"name": "Austin, TX"}, "updated_at": "RECENT",
+     "absolute_url": "https://boards.greenhouse.io/acmecloud/jobs/1003"},
+    {"id": 1004, "title": "Software Engineer Intern - London", "location": {"name": "London, United Kingdom"},
+     "updated_at": "RECENT", "absolute_url": "https://boards.greenhouse.io/acmecloud/jobs/1004"},
+    {"id": 1005, "title": "Data Science Intern", "location": {"name": "Remote - US"}, "updated_at": "2020-01-01T00:00:00Z",
+     "absolute_url": "https://boards.greenhouse.io/acmecloud/jobs/1005"},
+    {"id": 1006, "title": "Backend Engineering Intern", "location": {"name": "Boston, MA"}, "updated_at": "RECENT",
+     "absolute_url": "https://boards.greenhouse.io/acmecloud/jobs/1006"}
+  ]},
+  "lever:leverly": [
+    {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "text": "Freshman Software Engineering Internship",
+     "categories": {"location": "San Francisco, CA", "commitment": "Intern"}, "createdAt": "RECENT_MS",
+     "hostedUrl": "https://jobs.lever.co/leverly/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "workplaceType": "onsite"},
+    {"id": "ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee", "text": "Senior Software Engineer",
+     "categories": {"location": "Remote"}, "createdAt": "RECENT_MS",
+     "hostedUrl": "https://jobs.lever.co/leverly/ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee"}
+  ],
+  "ashby:ashworks": {"jobs": [
+    {"id": "11111111-2222-3333-4444-555555555555", "title": "Machine Learning Intern", "location": "Seattle, WA",
+     "secondaryLocations": [{"location": "Remote (US)"}], "publishedAt": "RECENT", "isListed": true, "isRemote": true,
+     "employmentType": "Intern", "jobUrl": "https://jobs.ashbyhq.com/ashworks/11111111-2222-3333-4444-555555555555"},
+    {"id": "99999999-2222-3333-4444-555555555555", "title": "Unlisted Software Intern", "location": "Seattle, WA",
+     "publishedAt": "RECENT", "isListed": false,
+     "jobUrl": "https://jobs.ashbyhq.com/ashworks/99999999-2222-3333-4444-555555555555"}
+  ]},
+  "smartrecruiters:SmartCo1": {"totalFound": 1, "content": [
+    {"id": "744000012345678", "name": "IT Co-op", "releasedDate": "RECENT",
+     "location": {"city": "Chicago", "region": "IL", "country": "us", "remote": false},
+     "typeOfEmployment": {"label": "Intern"}}
+  ]}
+}

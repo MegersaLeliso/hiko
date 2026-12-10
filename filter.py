@@ -313,7 +313,7 @@ def check_grad_tag(graduate_time: str | None, text: str = "") -> str | None:
 
 def _rerank(job: dict, text: str) -> float | None:
     """Simplify jobs: after the JD is known, add the tailoring match (and penalize hard-requirement escalations)."""
-    if job.get("source") != "simplify_summer2027":
+    if job.get("source") not in ("simplify_summer2027", "shelf"):
         return None
     try:
         import tailor
@@ -324,14 +324,17 @@ def _rerank(job: dict, text: str) -> float | None:
 
 
 async def run_filter(ctx, log=print):
-    from config import SIMPLIFY_FILTER_LIMIT
+    from config import SHELF_FILTER_LIMIT, SIMPLIFY_FILTER_LIMIT
     resolved = db.jobs_with_status("RESOLVED")
-    other = [j for j in resolved if j.get("source") != "simplify_summer2027"]
-    simp = sorted([j for j in resolved if j.get("source") == "simplify_summer2027"],
-                  key=lambda j: -(j.get("rank_score") or 0))
-    jobs = other + simp[:SIMPLIFY_FILTER_LIMIT]          # highest-ranked Simplify roles first, capped per run
-    log(f"[filter] {len(jobs)} resolved jobs to check" + (f" ({len(simp)} from Simplify; reading the top "
-                                                         f"{min(len(simp), SIMPLIFY_FILTER_LIMIT)})" if simp else ""))
+    caps = {"simplify_summer2027": ("Simplify", SIMPLIFY_FILTER_LIMIT), "shelf": ("Shelf", SHELF_FILTER_LIMIT)}
+    jobs = [j for j in resolved if j.get("source") not in caps]
+    notes = []
+    for src, (label, cap) in caps.items():           # bulk sources: highest-ranked roles first, capped per run
+        mine = sorted([j for j in resolved if j.get("source") == src], key=lambda j: -(j.get("rank_score") or 0))
+        jobs += mine[:cap]
+        if mine:
+            notes.append(f"{len(mine)} from {label}; reading the top {min(len(mine), cap)}")
+    log(f"[filter] {len(jobs)} resolved jobs to check" + (f" ({'; '.join(notes)})" if notes else ""))
     page = await ctx.new_page()
     for job in jobs:
         try:

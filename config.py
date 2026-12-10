@@ -41,11 +41,12 @@ FRESHMAN_TEXT_RX = r"(?i)freshm[ae]n|underclass\w*|first[- ]year (undergrad\w*|s
 # --- Extra discovery sources ------------------------------------------------
 # SimplifyJobs/Summer2027-Internships (public GitHub list). Listings link straight to the employer, so they enter as
 # RESOLVED and go through the normal JD filter -> tailoring -> applier -> Needs Me pipeline.
-SOURCES = {"intern_list": True, "simplify_summer2027": True, "underclassmen_opportunities": True}
+SOURCES = {"intern_list": True, "simplify_summer2027": True, "underclassmen_opportunities": True, "shelf": True}
 SOURCE_LABELS = {
     "intern_list": "Intern-list",
     "simplify_summer2027": "Simplify",
     "underclassmen_opportunities": "Underclassmen Opportunities",
+    "shelf": "Shelf",
 }
 SIMPLIFY_LISTINGS_URL = "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json"
 SIMPLIFY_CACHE = DATA_DIR / "cache" / "simplify_listings.json"      # git-ignored (data/*)
@@ -59,6 +60,16 @@ UNDERCLASSMEN_LISTINGS_URL = (
     "https://raw.githubusercontent.com/cjxsez/underclassmen-opportunities/main/.github/scripts/listings.json"
 )
 UNDERCLASSMEN_CACHE = DATA_DIR / "cache" / "underclassmen_listings.json"  # git-ignored (data/*)
+# ggambhirdev/shelf (Apache-2.0): a company -> ATS-board registry. Hiko polls the public board APIs it lists.
+SHELF_REGISTRY_URL = "https://raw.githubusercontent.com/ggambhirdev/shelf/main/companies.yaml"
+SHELF_CACHE = DATA_DIR / "cache" / "shelf_companies.yaml"   # git-ignored (data/*); poll state sits next to it
+SHELF_ATS = {"greenhouse", "lever", "ashby", "smartrecruiters"}   # documented public APIs; Workday/Gem/etc. not polled
+SHELF_MAX_COMPANIES_PER_RUN = 150    # boards polled per run (stalest first) -> the whole registry cycles in a few runs
+SHELF_REFRESH_HOURS = 12             # don't re-poll a board sooner than this
+SHELF_CONCURRENCY_PER_ATS = 3        # max in-flight requests per ATS host (Shelf's own default)
+SHELF_REQUEST_PAUSE = 0.5            # seconds slept after each request
+SHELF_DAYS_WINDOW = 45               # skip postings older than this (undated postings are kept)
+SHELF_FILTER_LIMIT = 40              # Shelf jobs whose JD is read per run (highest rank first)
 
 # --- Volume / pacing --------------------------------------------------------
 DAYS_WINDOW = 14             # only ingest listings posted within this many days
