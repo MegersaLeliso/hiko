@@ -1,4 +1,5 @@
 """Central configuration. Edit values here; every module imports from this file."""
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -100,3 +101,17 @@ APPLY_HEADLESS = True        # fill forms in headless Chrome; jobs that need you
 VISIBLE_PASS = False         # never open a visible window: CAPTCHA / bot-check jobs go straight to Needs Me
 VISIBLE_PASS_DELAY_S = 10    # warning (terminal + bell) before that window opens
 VISIBLE_ONLY_SITES: set[str] = set()  # Workday renders headless once the UA has no "HeadlessChrome" token (browser.py)
+
+# --- AI profile-answer helper (answers.py fallback; see ai_answers.py) --------------------------------
+# Last resort for REQUIRED short questions no rule or approved answer covers. Answers only from a whitelisted slice of
+# profile.json / candidate.json; visa / work-authorization / legal / EEO / GPA / salary / essay questions never reach it.
+AI_ANSWERS_ENABLED = True            # True = call the model; False = the old behaviour (Needs Me)
+# "gemini" (Google Gemini API, key from GEMINI_API_KEY) | "anthropic" (Claude API) | "mock" (no network, never answers).
+# `./run.sh test` forces "mock" via HIKO_AI_ANSWERS_PROVIDER.
+AI_ANSWERS_PROVIDER = os.environ.get("HIKO_AI_ANSWERS_PROVIDER", "gemini")
+AI_ANSWERS_GEMINI_MODEL = "gemini-3.8-flash"   # free-tier eligible; "gemini-4-hydrogen" also works with the same key
+AI_ANSWERS_ANTHROPIC_MODEL = "claude-opus-5-5"     # used only when AI_ANSWERS_PROVIDER = "anthropic"
+AI_ANSWERS_EFFORT = "medium"         # Claude only: low | medium | high
+AI_ANSWERS_MIN_CONFIDENCE = 0.85     # below this the question goes to Needs Me
+AI_ANSWERS_MAX_CHARS = 160           # longer answers are treated as essays -> Needs Me
+AI_ANSWERS_TIMEOUT = 60              # seconds per API request

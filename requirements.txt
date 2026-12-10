@@ -8,3 +8,5 @@ pypdf
 python-docx
 pdfminer.six
 pyyaml
+anthropic
+httpx

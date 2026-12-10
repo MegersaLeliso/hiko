@@ -556,11 +556,16 @@ def resolve(f: dict, p: dict) -> Answer:
         return Answer("choice", prefs, query=query or (text if len(text) <= 20 else "")) if choice else Answer("text", text)
 
     def optional_skip(why="not in profile"):
+        ai_note = ""
         if req:
             guess = _predict(f, p, label, L, kind, choice)
             if guess is not None:
                 return guess
-        return Answer("block", f"Required question not covered by profile: “{label}”") if req else Answer("skip", why)
+            ai = _ai_answer(f, p, choice)
+            if isinstance(ai, Answer):
+                return ai
+            ai_note = f" — {ai}" if ai else ""
+        return Answer("block", f"Required question not covered by profile: “{label}”{ai_note}") if req else Answer("skip", why)
 
     if not L:
         return optional_skip("no label")
@@ -1023,6 +1028,24 @@ def resolve(f: dict, p: dict) -> Answer:
         return Answer("choice", [r"^\s*(yes|i agree|agree|i accept|accept|i acknowledge|acknowledge|i understand|confirm|i have read)"]) if req else Answer("skip", "optional consent")
 
     return optional_skip("unrecognized optional question")
+
+
+# ---------------- guarded AI fallback (ai_answers.py; off unless config.AI_ANSWERS_ENABLED): after the rules, approved
+# answers and the prediction layer. Returns an Answer, or a short escalation note for the Needs Me reason, or None.
+def _ai_answer(f, p, choice):
+    try:
+        import ai_answers
+        s = ai_answers.suggest(f, p)
+    except Exception as e:                       # never let the helper break form filling
+        return f"AI helper error ({type(e).__name__})"
+    if s is None:
+        return None
+    if not s.ok:
+        return s.escalate
+    note = f"AI from profile ({', '.join(s.facts_used[:4])}; confidence {s.confidence:.2f}{'; cached' if s.cached else ''})"
+    if choice:
+        return Answer("choice", [rf"^\s*{re.escape(s.answer)}\s*$"], query=s.answer if len(s.answer) <= 40 else "", note=note)
+    return Answer("text", s.answer, note=note)
 
 
 # ---------------- prediction layer (user approved 2026-11-30): last resort for REQUIRED routine questions that no rule

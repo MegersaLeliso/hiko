@@ -9,6 +9,7 @@ case "${1:-run}" in
   scout)     $PY scraper.py ;;
   dry-run)   $PY pipeline.py --dry-run ;;
   run|live)  $PY pipeline.py --live ;;
-  test)      $PY tests/test_filter.py && $PY tests/test_tailor.py && $PY tests/test_simplify.py && $PY tests/test_underclassmen_source.py && $PY tests/test_dashboard_source.py && $PY tests/test_sms_phone.py && $PY tests/test_form_prefs.py && $PY tests/test_digest.py && $PY tests/test_mail_check.py && $PY tests/test_email_matching.py && $PY tests/test_needs_me_fixes.py && $PY tests/test_invite_reviews.py && $PY tests/test_dashboard_tabs.py && $PY tests/test_shelf_source.py ;;
+  test)      export HIKO_AI_ANSWERS_PROVIDER=mock   # tests never call an AI API (Gemini or Claude)
+             $PY tests/test_filter.py && $PY tests/test_tailor.py && $PY tests/test_simplify.py && $PY tests/test_underclassmen_source.py && $PY tests/test_dashboard_source.py && $PY tests/test_sms_phone.py && $PY tests/test_form_prefs.py && $PY tests/test_digest.py && $PY tests/test_mail_check.py && $PY tests/test_email_matching.py && $PY tests/test_needs_me_fixes.py && $PY tests/test_invite_reviews.py && $PY tests/test_dashboard_tabs.py && $PY tests/test_shelf_source.py && $PY tests/test_ai_answers.py ;;
   *) echo "unknown command"; exit 1 ;;
 esac

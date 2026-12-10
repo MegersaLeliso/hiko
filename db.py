@@ -129,6 +129,16 @@ CREATE TABLE IF NOT EXISTS email_outcomes (      -- one row per Gmail thread alr
     processed_at TEXT NOT NULL
 );
 """
+AI_ANSWER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ai_answer_cache (      -- AI profile-answer helper: one validated result per question + profile
+    cache_key   TEXT PRIMARY KEY,                 -- sha256(normalized question, field kind, options, profile-facts digest[, job])
+    question    TEXT NOT NULL,
+    result      TEXT NOT NULL,                    -- JSON: answer, confidence, grounded_in_profile, needs_human, facts_used, reason
+    model       TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+"""
+
 INVITE_REVIEW_SCHEMA = """
 CREATE TABLE IF NOT EXISTS invite_reviews (      -- your Keep / Remove choice for an invite email not linked to an application
     msg_key    TEXT PRIMARY KEY,                  -- email_outcomes.msg_key (kept separate: email checks rewrite that table)
@@ -163,6 +173,7 @@ def init_db():
         c.executescript(SCHEMA)
         c.executescript(EMAIL_SCHEMA)
         c.executescript(INVITE_REVIEW_SCHEMA)
+        c.executescript(AI_ANSWER_SCHEMA)
         c.executescript(DIGEST_SCHEMA)
         c.executescript(RESUME_SCHEMA)
         c.executescript(SOURCE_RUNS_SCHEMA)
