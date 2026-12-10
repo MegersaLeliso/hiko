@@ -89,6 +89,18 @@ async def handle_auth(ctx, page, target, profile, log) -> bool:
         await page.wait_for_timeout(2000)
         return True
 
+    if not await page.locator(f"{A('email')}:visible").count():
+        # sign-in page that starts with provider buttons ("Sign in with Google" / "Sign in with email"): open the email form
+        email_btn = page.locator(f"{A('SignInWithEmailButton')}:visible").or_(
+            page.get_by_role("button", name=re.compile(r"(sign in|continue|log ?in) (with|using) e-?mail|use e-?mail", re.I)))
+        if await email_btn.count() and not state.get("wd_email_btn"):
+            state["wd_email_btn"] = True
+            await email_btn.first.click()
+            log.append("auth  Workday: opened the e-mail sign-in form")
+            await page.wait_for_timeout(2000)
+            return True
+        raise Blocked(ctx.__dict__.get(SSO_DOWN_KEY) or
+                      "Workday sign-in page has no e-mail/password form the bot can use — apply manually")
     await page.locator(f"{A('email')}:visible").first.fill(email)
     await page.locator(f"{A('password')}:visible").first.fill(pw)
     if creating:
