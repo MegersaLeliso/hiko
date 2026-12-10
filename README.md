@@ -31,10 +31,12 @@ Hiko is built around an early-career student's real constraints:
   assessment, interview, rejected).
 
 ```
-intern-list ─┐                                  ┌─► tailored résumé (PDF + DOCX, verified)
-             ├─► dedupe ─► eligibility filter ──┤
-Simplify ────┘   + rank    (job description)    └─► Playwright form engine ──┬─► confirmed submission ─► Applied
-                                                                             └─► Needs Me (human review)
+intern-list ───┐                                  ┌─► tailored résumé (PDF + DOCX, verified)
+Simplify ──────┤                                  │
+               ├─► dedupe ─► eligibility filter ──┤
+Underclassmen ─┤   + rank    (job description)    │
+Shelf ─────────┘                                  └─► Playwright form engine ──┬─► confirmed submission ─► Applied
+                                                                               └─► Needs Me (human review)
             all state in data/jobs.db (SQLite) · dashboard at http://127.0.0.1:8000
 ```
 
@@ -43,7 +45,9 @@ Simplify ────┘   + rank    (job description)    └─► Playwright f
 * **Student profile.** `data/profile.json` (personal details, education and class standing, work authorization,
   EEO choices, form preferences) and `data/candidate.json` (verified skills, projects and approved bullets) are
   made from the `*.example.json` templates. All form answers and résumés come from these two files.
-* **Two job sources**: intern-list.com and the SimplifyJobs Summer 2027 list, deduplicated and ranked.
+* **Four job sources**: intern-list.com, the SimplifyJobs Summer 2027 list, the Underclassmen Opportunities list, and
+  public Greenhouse / Lever / Ashby / SmartRecruiters job boards from the Shelf company registry. Every source is
+  deduplicated against the others and ranked, and each can be switched off in `SOURCES`.
 * **Eligibility filter** that quotes the sentence behind every rejection, with a dashboard override.
 * **Tailored, verified résumés**: one page, truth-checked against `candidate.json`, never uploaded if verification fails.
 * **Needs Me queue** with filter chips (Questions, Sign-in/CAPTCHA, Visa/Auth, Other), Retry, ✓ Applied and Dismiss.
@@ -61,6 +65,8 @@ Simplify ────┘   + rank    (job description)    └─► Playwright f
 |---|---|---|---|
 | Scout: intern-list | `scraper.py` | Reads intern-list.com's category views, keeps listings from the last `DAYS_WINDOW` days, and resolves aggregator links to the employer's apply page | `NEW` → `RESOLVED` / `DUPLICATE` |
 | Scout: Simplify | `simplify_source.py` | Ingests [SimplifyJobs/Summer2027-Internships](https://github.com/SimplifyJobs/Summer2027-Internships) (`listings.json`, ETag-cached) | `RESOLVED` / `FILTERED_OUT` |
+| Scout: Underclassmen | `underclassmen_source.py` | Ingests [cjxsez/underclassmen-opportunities](https://github.com/cjxsez/underclassmen-opportunities) (`listings.json`, ETag-cached; inactive or hidden entries skipped) | `RESOLVED` / `FILTERED_OUT` |
+| Scout: Shelf | `shelf_source.py` | Reads the [ggambhirdev/shelf](https://github.com/ggambhirdev/shelf) company registry (`companies.yaml`, ETag-cached) and polls each company's public Greenhouse / Lever / Ashby / SmartRecruiters board API | `RESOLVED` / `FILTERED_OUT` |
 | Filter | `filter.py` | Reads the full job description and applies the candidate's constraints | `ELIGIBLE` / `FILTERED_OUT` |
 
 **Simplify ingest** (enabled with `SOURCES["simplify_summer2027"]`):
@@ -69,6 +75,18 @@ Simplify ────┘   + rank    (job description)    └─► Playwright f
 * **Turns Simplify's flags into rejection reasons:** 🛂 no sponsorship, 🇺🇸 citizenship required, and 🎓 advanced degree only (unless `SIMPLIFY_ALLOW_ADVANCED`). Each one can be overridden from the dashboard.
 * **Ranks** what's left, favoring fresh postings, freshman/underclass titles, core software titles, skill matches and reliable ATS hosts. Only the top `SIMPLIFY_FILTER_LIMIT` descriptions are read per run, and each rank is updated with the tailoring match once the description is known.
 * **Logs** each fetch in the `source_runs` table.
+
+**Shelf ingest** (enabled with `SOURCES["shelf"]`):
+* Shelf publishes a company → job-board registry rather than a list of postings, so Hiko polls the boards itself.
+  Workday, Gem and other non-documented APIs are not polled (`SHELF_ATS`).
+* **Bounded load:** at most `SHELF_MAX_COMPANIES_PER_RUN` boards per run (stalest first), none re-polled within
+  `SHELF_REFRESH_HOURS`, at most `SHELF_CONCURRENCY_PER_ATS` requests in flight per ATS, and a pause after each request.
+  Boards Shelf marks `unresponsive` are skipped; failing boards are logged and retried on a later run.
+* **Keeps** only intern / co-op / apprentice titles in the software and data lane (freshman programs always), posted
+  within `SHELF_DAYS_WINDOW` days.
+* **Deduplicates** by the posting's ATS identity (Greenhouse job id, Lever/Ashby posting id, SmartRecruiters id), so
+  the same job matches across custom career domains and `/apply` links; then by company + title.
+* **Ranks** with the Simplify ranking; only the top `SHELF_FILTER_LIMIT` descriptions are read per run.
 
 **Eligibility filter**, applied to every source:
 * **What it checks:** graduation year and class standing, citizenship / U.S.-person / clearance, visa sponsorship, location (U.S. only), season, unpaid roles, and role fit.
@@ -239,9 +257,10 @@ security add-generic-password -U -s freshman-intern-bot-portal -a your-email@exa
 ./run.sh              # live run: scout → filter → apply (approved sites only, capped per day)
 ./run.sh dry-run      # fill forms but never submit
 ./run.sh dashboard    # http://127.0.0.1:8000
-./run.sh test         # full test suite (filter, tailoring, Simplify, form answers, digest, email checks)
+./run.sh test         # full test suite (filter, tailoring, sources, form answers, digest, email checks, dashboard)
 
 .venv/bin/python simplify_source.py --dry-run      # Simplify counts + top-ranked roles, writes nothing
+.venv/bin/python shelf_source.py --dry-run         # poll due Shelf boards + top roles, writes nothing to jobs.db
 .venv/bin/python applier.py --ids 12,34 --live     # retry specific jobs
 .venv/bin/python applier.py --approve workday      # allow live submits on a site type
 .venv/bin/python email_tracker.py                  # check email/statuses now (own browser profile: works mid-run)
@@ -257,9 +276,11 @@ file and Gmail is stubbed, so the suite never touches `data/jobs.db`, your mailb
 
 ## Project layout
 ```
-pipeline.py          scout (intern-list + Simplify) → resolve → filter → apply → email sync
+pipeline.py          scout (intern-list, Simplify, Underclassmen, Shelf) → resolve → filter → apply → email sync
 scraper.py           intern-list source + link resolution
 simplify_source.py   SimplifyJobs Summer 2027 source: fetch, normalize, dedupe, flag, rank
+underclassmen_source.py  Underclassmen Opportunities source: fetch, normalize, dedupe
+shelf_source.py      Shelf registry → public ATS board polling: fetch, poll, normalize, dedupe, rank
 filter.py            eligibility / constraint filter
 tailor.py            deterministic per-job résumé plan from candidate.json
 resume_render.py     PDF + DOCX rendering and verification
@@ -272,5 +293,5 @@ ats/                 form engine and per-ATS adapters (wizard, workday, icims, o
 dashboard.py         FastAPI dashboard (templates/, static/)
 db.py, resumes_db.py SQLite schema, résumé history
 config.py            settings (sources, windows, caps, TAILOR_MODE, headless, approved sites)
-tests/               filter, tailor, simplify, sms_phone, form_prefs, digest, mail_check, email_matching tests
+tests/               filter, tailor, sources (simplify, underclassmen, shelf), dashboard, form, digest, email tests
 ```
