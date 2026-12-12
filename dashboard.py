@@ -333,7 +333,7 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
     return templates.TemplateResponse(request, "_table.html", {
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
         "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(),
-        "untracked": _untracked_invites() if name == "applied" else []})
+        **(_invites_ctx() if name == "applied" else {"untracked": [], "ignore_rules": []})})
 
 
 @app.post("/jobs/{job_id}/outcome", response_class=HTMLResponse)
@@ -360,15 +360,46 @@ def review_invite(request: Request, key: str = Form(...), decision: str = Form(.
         return HTMLResponse("bad decision", status_code=400)
     if not email_tracker.review_invite(key, decision):
         return HTMLResponse("unknown invite", status_code=404)
-    return templates.TemplateResponse(request, "_invites.html", {"untracked": _untracked_invites()})
+    return templates.TemplateResponse(request, "_invites.html", _invites_ctx())
 
 
-def _untracked_invites() -> list[dict]:
+@app.post("/invites/ignore", response_class=HTMLResponse)
+def ignore_invites(request: Request, kind: str = Form(...), value: str = Form(...)):
+    """Ignore unlinked invites from a sender / naming a company / with a subject phrase (now and in later email
+    checks). Only invite_ignores changes: tracked applications, their outcomes and linked emails are never touched."""
+    import email_tracker
+    if kind not in db.INVITE_IGNORE_KINDS:
+        return HTMLResponse("bad kind", status_code=400)
+    if not email_tracker.add_ignore_rule(kind, value):
+        return HTMLResponse("nothing to ignore (too short or unknown)", status_code=400)
+    return templates.TemplateResponse(request, "_invites.html", _invites_ctx())
+
+
+@app.post("/invites/unignore", response_class=HTMLResponse)
+def unignore_invites(request: Request, rule_id: int = Form(...)):
+    import email_tracker
+    if not email_tracker.remove_ignore_rule(rule_id):
+        return HTMLResponse("unknown rule", status_code=404)
+    return templates.TemplateResponse(request, "_invites.html", _invites_ctx())
+
+
+def _invites_ctx() -> dict:
+    """Unlinked invites still to show, plus your ignore rules with how many invites each one hides right now."""
     import email_tracker
     try:
-        return email_tracker.untracked_invites(14)
+        try:
+            items = email_tracker.untracked_invites(14, include_ignored=True)
+        except TypeError:                  # older untracked_invites(days) without ignore rules
+            items = email_tracker.untracked_invites(14)
     except Exception:
-        return []
+        return {"untracked": [], "ignore_rules": []}
+    try:
+        rules = email_tracker.ignore_rules()
+    except Exception:
+        rules = []
+    for r in rules:
+        r["hidden"] = sum(1 for u in items if (u.get("ignored") or {}).get("id") == r["id"])
+    return {"untracked": [u for u in items if not u.get("ignored")], "ignore_rules": rules}
 
 
 def mail_status_ctx() -> dict:

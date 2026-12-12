@@ -129,18 +129,85 @@ def guess_company(subject: str) -> str:
     return "Unknown company"
 
 
-def untracked_invites(days: int = 14) -> list[dict]:
+def untracked_invites(days: int = 14, include_ignored: bool = False) -> list[dict]:
     """Interview / assessment emails that no tracked application matched, for the dashboard (newest first).
-    'Remove'd ones are hidden for good; 'Keep'-ed ones stay listed (marked kept) even after the `days` window."""
+    'Remove'd ones are hidden for good; 'Keep'-ed ones stay listed (marked kept) even after the `days` window.
+    Ones matching an ignore rule (sender / company / subject) are left out unless `include_ignored`; each item's
+    'ignored' is then the matching rule (or None)."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
     with db.connect() as c:
-        rows = c.execute("SELECT e.msg_key, e.outcome, e.subject, e.mail_date, e.processed_at, r.decision "
+        rules = ignore_rules(c)
+        rows = c.execute("SELECT e.msg_key, e.outcome, e.subject, e.mail_date, s.sender, r.decision "
                          "FROM email_outcomes e LEFT JOIN invite_reviews r ON r.msg_key = e.msg_key "
+                         "LEFT JOIN email_senders s ON s.msg_key = e.msg_key "
                          "WHERE e.job_ids='[]' AND e.outcome IN ('interview','assessment') "
                          "AND COALESCE(r.decision, '') != 'removed' AND (e.processed_at > ? OR r.decision = 'kept') "
-                         "ORDER BY e.processed_at DESC", (since,))
-        return [{"key": k, "outcome": o, "subject": subj or "", "when": d or "", "company": guess_company(subj or ""),
-                 "kept": dec == "kept"} for k, o, subj, d, _, dec in rows]
+                         "ORDER BY e.processed_at DESC", (since,)).fetchall()
+    out = []
+    for k, o, subj, d, snd, dec in rows:
+        item = {"key": k, "outcome": o, "subject": subj or "", "when": d or "", "company": guess_company(subj or ""),
+                "sender": snd or "", "sender_addr": sender_address(snd or ""), "kept": dec == "kept"}
+        item["ignored"] = ignored_by(item, rules)
+        if include_ignored or not item["ignored"]:
+            out.append(item)
+    return out
+
+
+# --- ignore rules for unlinked invites: only ever hide items from the "not linked" list / digest -------------------
+def sender_address(sender: str) -> str:
+    """'TheInterviews <noreply@theinterviews.ai>' / 'TheInterviews noreply@theinterviews.ai' -> 'noreply@theinterviews.ai'."""
+    m = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", sender or "")
+    return m.group(0).lower() if m else ""
+
+
+def ignore_value(kind: str, value: str) -> str:
+    """Normalized rule value ('' = unusable). Company rules drop legal suffixes so 'TheInterviews Inc.' == 'TheInterviews'."""
+    v = re.sub(r"\s+", " ", value or "").strip().lower()
+    if kind == "company":
+        if v == "unknown company":
+            return ""
+        v = " ".join(w for w in _norm(v).split() if w not in LEGAL_SUFFIXES)
+    return v[:120] if len(v) >= 3 else ""
+
+
+def ignore_rules(c=None) -> list[dict]:
+    if c is None:
+        with db.connect() as c:
+            return ignore_rules(c)
+    return [{"id": i, "kind": k, "value": v} for i, k, v in
+            c.execute("SELECT id, kind, value FROM invite_ignores ORDER BY id")]
+
+
+def ignored_by(item: dict, rules: list[dict]) -> dict | None:
+    """The first rule that hides this unlinked invite, if any. Sender rules match part of the sender (name or
+    address); company rules the guessed company or the company named as a whole word in the subject; subject rules
+    any part of the subject."""
+    subject = (item.get("subject") or "").lower()
+    sender = (item.get("sender") or "").lower()
+    company = ignore_value("company", item.get("company") or "")
+    for r in rules:
+        v = r["value"]
+        if (r["kind"] == "sender" and sender and v in sender) or (r["kind"] == "subject" and v in subject) or \
+                (r["kind"] == "company" and (company == v or _term_in(v, _hay(subject)))):
+            return r
+    return None
+
+
+def add_ignore_rule(kind: str, value: str) -> bool:
+    """Ignore future and current unlinked invites like this. Never touches a job or a linked email. False if unusable."""
+    if kind not in db.INVITE_IGNORE_KINDS:
+        raise ValueError(f"bad ignore kind {kind}")
+    v = ignore_value(kind, value)
+    if not v:
+        return False
+    with db.connect() as c:
+        c.execute("INSERT OR IGNORE INTO invite_ignores (kind, value, created_at) VALUES (?,?,?)", (kind, v, db.now()))
+    return True
+
+
+def remove_ignore_rule(rule_id: int) -> bool:
+    with db.connect() as c:
+        return c.execute("DELETE FROM invite_ignores WHERE id=?", (rule_id,)).rowcount > 0
 
 
 def review_invite(msg_key: str, decision: str) -> bool:
@@ -467,7 +534,10 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
                 # an invite for something no tracked application matches (applied elsewhere / company name differs):
                 # never dropped — recorded without a job and shown on the dashboard + in the digest
                 stats["untracked"] += 1
-                log(f"[mail] {outcome} email not linked to a tracked application: “{r['subject'][:90]}”")
+                rule = ignored_by({"subject": r["subject"], "sender": r["sender"], "company": guess_company(r["subject"])},
+                                  ignore_rules())
+                why = f" (hidden: you ignore {rule['kind']} “{rule['value']}”)" if rule else ""
+                log(f"[mail] {outcome} email not linked to a tracked application: “{r['subject'][:90]}”{why}")
                 _remember(r, [], outcome, dry)
                 continue
             if not hits:
@@ -499,6 +569,9 @@ def _remember(r: dict, hits: list[dict], outcome: str, dry: bool):
     with db.connect() as c:
         c.execute("INSERT OR REPLACE INTO email_outcomes VALUES (?,?,?,?,?,?)",
                   (r["key"], json.dumps([j["id"] for j in hits]), outcome, r["subject"][:200], r["date"], db.now()))
+        if (r.get("sender") or "").strip():
+            c.execute("INSERT OR REPLACE INTO email_senders (msg_key, sender) VALUES (?,?)",
+                      (r["key"], r["sender"].strip()[:200]))
 
 
 async def sync_standalone(days: int | None = None, dry: bool = False, log=print, pw=None, trigger: str = "after-run",

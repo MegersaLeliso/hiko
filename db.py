@@ -147,6 +147,20 @@ CREATE TABLE IF NOT EXISTS invite_reviews (      -- your Keep / Remove choice fo
 );
 """
 INVITE_DECISIONS = ("kept", "removed")
+INVITE_IGNORE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS invite_ignores (      -- your "ignore invites like this" rules (unlinked invites only)
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,                     -- sender | company | subject
+    value      TEXT NOT NULL,                     -- lowercase; company rules without legal suffixes ('theinterviews')
+    created_at TEXT NOT NULL,
+    UNIQUE (kind, value)
+);
+CREATE TABLE IF NOT EXISTS email_senders (       -- sender of a classified thread (email_outcomes has a fixed column list)
+    msg_key TEXT PRIMARY KEY,
+    sender  TEXT NOT NULL
+);
+"""
+INVITE_IGNORE_KINDS = ("sender", "company", "subject")
 DIGEST_SCHEMA = """
 CREATE TABLE IF NOT EXISTS digest_runs (         -- one row per local day: claimed before sending, so it goes out once
     day        TEXT PRIMARY KEY,                  -- YYYY-MM-DD (New York)
@@ -173,6 +187,7 @@ def init_db():
         c.executescript(SCHEMA)
         c.executescript(EMAIL_SCHEMA)
         c.executescript(INVITE_REVIEW_SCHEMA)
+        c.executescript(INVITE_IGNORE_SCHEMA)
         c.executescript(AI_ANSWER_SCHEMA)
         c.executescript(DIGEST_SCHEMA)
         c.executescript(RESUME_SCHEMA)

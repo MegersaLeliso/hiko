@@ -1,12 +1,15 @@
-{# Invite emails no tracked application matched. Keep = acknowledged (stays listed, marked kept); Remove = hidden for good.
-   Swapped in place by POST /invites/review; never changes a job's outcome. #}
-<section id="invites" class="invites{% if not untracked %} is-empty{% endif %}" aria-labelledby="invites-h">
-{% if untracked %}
+{# Invite emails no tracked application matched. Keep = acknowledged (stays listed, marked kept); Remove = hidden for good;
+   Ignore company / sender / subject = a rule that hides matching invites now and after later email checks (undo below).
+   Swapped in place by POST /invites/review, /invites/ignore, /invites/unignore; never changes a job's outcome. #}
+{% set rules = ignore_rules or [] %}
+<section id="invites" class="invites{% if not untracked and not rules %} is-empty{% endif %}" aria-labelledby="invites-h">
+{% if untracked or rules %}
   {% set open = untracked | rejectattr('kept', 'true') | list %}
   <div class="invites-head">
     <h3 id="invites-h" class="text-sm font-semibold">Invite emails not linked to a tracked application</h3>
     <span class="meta">{{ open|length }} to review{% if untracked|length > open|length %} · {{ untracked|length - open|length }} kept{% endif %} — applied elsewhere, or the sender / company name differs</span>
   </div>
+  {% if untracked %}
   <ul class="invites-list">
     {% for u in untracked %}
     <li class="invite{% if u.get('kept') %} is-kept{% endif %}">
@@ -17,7 +20,7 @@
           {% if u.get('kept') %}<span class="badge badge-kept">Kept</span>{% endif %}
         </div>
         <div class="invite-subj" title="{{ u.get('subject') or '' }}">“{{ (u.get('subject') or '')[:160] }}”</div>
-        <div class="meta">{{ u.get('when') or 'date unknown' }}</div>
+        <div class="meta">{{ u.get('when') or 'date unknown' }}{% if u.get('sender_addr') %} · from {{ u.sender_addr }}{% endif %}</div>
       </div>
       {% if u.get('key') %}
       <div class="invite-actions">
@@ -26,10 +29,34 @@
         <button class="btn btn-sm btn-remove" hx-post="/invites/review" hx-target="#invites" hx-swap="outerHTML"
                 hx-vals='{{ {"key": u.key, "decision": "removed"} | tojson }}' title="Hide this invite for good (does not change any application)"
                 hx-confirm="Remove this invite from the list? It stays hidden after reloads and email checks.">Remove</button>
+        {% if u.get('company') and u.company != 'Unknown company' %}<button class="btn btn-sm btn-remove" hx-post="/invites/ignore" hx-target="#invites" hx-swap="outerHTML"
+                hx-vals='{{ {"kind": "company", "value": u.company} | tojson }}' title="Hide every unlinked invite naming this company, now and in later email checks (undo below)"
+                hx-confirm="Ignore all unlinked invites naming {{ u.company }}? Tracked applications are not affected.">Ignore company</button>{% endif %}
+        {% if u.get('sender_addr') %}<button class="btn btn-sm btn-remove" hx-post="/invites/ignore" hx-target="#invites" hx-swap="outerHTML"
+                hx-vals='{{ {"kind": "sender", "value": u.sender_addr} | tojson }}' title="Hide every unlinked invite from {{ u.sender_addr }} (undo below)"
+                hx-confirm="Ignore all unlinked invites from {{ u.sender_addr }}? Tracked applications are not affected.">Ignore sender</button>{% endif %}
       </div>
       {% endif %}
     </li>
     {% endfor %}
   </ul>
+  {% endif %}
+  <div class="invites-rules">
+    <form class="invites-ignore-form" hx-post="/invites/ignore" hx-target="#invites" hx-swap="outerHTML">
+      <input type="hidden" name="kind" value="subject">
+      <label class="meta" for="invites-ignore-subj">Ignore invites whose subject contains</label>
+      <input id="invites-ignore-subj" name="value" type="text" minlength="3" maxlength="120" required class="input-sm" placeholder="e.g. Full-Stack (TypeScript">
+      <button class="btn btn-sm" type="submit">Ignore</button>
+    </form>
+    {% if rules %}
+    <ul class="invites-rule-list">
+      {% for r in rules %}
+      <li class="meta">Ignoring {{ r.kind }} “{{ r.value }}”{% if r.get('hidden') %} · {{ r.hidden }} hidden{% endif %}
+        <button class="btn btn-sm" hx-post="/invites/unignore" hx-target="#invites" hx-swap="outerHTML"
+                hx-vals='{{ {"rule_id": r.id} | tojson }}' title="Show matching invites again">Stop ignoring</button></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
 {% endif %}
 </section>
