@@ -1,6 +1,7 @@
-"""Ignore rules (sender / company / subject) for invite emails not linked to a tracked application.
-Throwaway DB, no browser, no mail: rules hide unlinked invites on the dashboard and in the digest, persist across
-email checks, can be undone, and never touch tracked applications, their outcomes, or linked emails."""
+"""Dismissing and ignoring (by sender / company) invite emails not linked to a tracked application.
+Throwaway DB, no browser, no mail: dismissed cards and rules hide unlinked invites on the dashboard and in the digest,
+persist across email checks, rules can be undone, and nothing touches tracked applications, their outcomes, or
+linked emails."""
 import sys, tempfile, warnings
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,13 +61,14 @@ ok(et.sender_address("No address") == "", "no address -> ''")
 ok(et.ignore_value("company", "TheInterviews Inc.") == et.ignore_value("company", "TheInterviews") == "theinterviews",
    "company rules ignore legal suffixes")
 ok(et.ignore_value("company", "Unknown company") == "", "the 'Unknown company' placeholder can't become a rule")
-ok(et.ignore_value("subject", " a ") == "", "too-short values are refused (would hide everything)")
-ok(not et.add_ignore_rule("company", "Unknown company") and not et.add_ignore_rule("subject", "in"), "unusable rules not stored")
-try:
-    et.add_ignore_rule("domain", "x.com")
-    ok(False, "bad kind raises")
-except ValueError:
-    ok(True, "bad kind raises")
+ok(et.ignore_value("sender", " a ") == "", "too-short values are refused (would hide everything)")
+ok(not et.add_ignore_rule("company", "Unknown company") and not et.add_ignore_rule("sender", "in"), "unusable rules not stored")
+for kind in ("domain", "subject"):
+    try:
+        et.add_ignore_rule(kind, "x.com")
+        ok(False, f"kind {kind!r} raises (only sender / company rules; subject substrings are too blunt)")
+    except ValueError:
+        ok(True, f"kind {kind!r} raises (only sender / company rules; subject substrings are too blunt)")
 
 # ---- company rule: catches the guessed company and the company named in a subject
 ok(et.add_ignore_rule("company", "TheInterviews Inc."), "ignore company")
@@ -80,10 +82,9 @@ ok({u["key"]: bool(u["ignored"]) for u in et.untracked_invites(14, include_ignor
 ok(et.add_ignore_rule("sender", "NoReply@TheInterviews.ai"), "ignore sender")
 ok(keys() == ["m-acme"], "sender rule hides the 'Unknown company' invite from that sender")
 
-# ---- subject rule
-ok(et.add_ignore_rule("subject", "Acme Labs invited"), "ignore subject phrase")
-ok(keys() == [], "subject rule hides a matching invite")
-rid = next(r["id"] for r in et.ignore_rules() if r["kind"] == "subject")
+# ---- undo a rule
+ok(et.add_ignore_rule("sender", "jobs@acmelabs.com") and keys() == [], "sender rule on a 'Name <address>' sender")
+rid = next(r["id"] for r in et.ignore_rules() if r["value"] == "jobs@acmelabs.com")
 ok(et.remove_ignore_rule(rid) and keys() == ["m-acme"], "removing a rule shows its invites again")
 ok(not et.remove_ignore_rule(rid), "removing an unknown rule -> False")
 
@@ -125,11 +126,13 @@ ok("Ignoring company “theinterviews” · 2 hidden" in html, "rule list shows 
 ok("Ignoring sender “noreply@theinterviews.ai” · 1 hidden" in html, "sender rule listed with its hidden count")
 ok('"kind": "company", "value": "Acme Labs"' in html and "from jobs@acmelabs.com" in html and
    '"kind": "sender", "value": "jobs@acmelabs.com"' in html, "Ignore company / Ignore sender buttons and sender shown")
-ok('name="kind" value="subject"' in html, "subject-ignore form shown")
+ok('value="subject"' not in html and "subject contains" not in html, "no subject-substring ignore box")
+ok("✕ Dismiss" in html and "Remove this invite from the list?" not in html, "each card has a one-click Dismiss (no confirm)")
 
 r = client.post("/invites/ignore", data={"kind": "sender", "value": "talent@hooli.com"})
 ok(r.status_code == 200 and "availability" not in r.text and 'id="invites"' in r.text, "ignore endpoint returns the refreshed section")
 ok(client.post("/invites/ignore", data={"kind": "nope", "value": "Hooli"}).status_code == 400, "bad kind -> 400")
+ok(client.post("/invites/ignore", data={"kind": "subject", "value": "Spring Boot"}).status_code == 400, "subject kind -> 400")
 ok(client.post("/invites/ignore", data={"kind": "company", "value": "Unknown company"}).status_code == 400, "unusable value -> 400")
 hid = next(r["id"] for r in et.ignore_rules() if r["value"] == "talent@hooli.com")
 r = client.post("/invites/unignore", data={"rule_id": hid})
@@ -146,7 +149,30 @@ for r in et.ignore_rules():
     et.remove_ignore_rule(r["id"])
 html = client.get("/partials/tab/applied").text
 ok(set(keys()) == {"t-inc", "t-round", "t-unknown"} and "TheInterviews Inc." in html,
-   "with every rule gone the ignored invites come back (only Remove is permanent)")
+   "with every rule gone the ignored invites come back (only Dismiss is permanent)")
+
+# ---- Dismiss the three noisy cards one by one, no rules: gone for good, tracked applications untouched
+with db.connect() as c:
+    jobs_before = c.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+counts_before = dashboard.outcome_counts()
+for k in ("t-unknown", "t-round", "t-inc"):
+    r = client.post("/invites/review", data={"key": k, "decision": "removed"})
+    ok(r.status_code == 200 and 'id="invites"' in r.text, f"Dismiss {k} returns the refreshed section")
+html = client.get("/partials/tab/applied").text
+section = html[html.index('<section id="invites"'):html.index("</section>", html.index('<section id="invites"'))]
+ok(keys() == [] and "TheInterviews" not in section and "is-empty" in section,
+   "Unknown company / TheInterviews / TheInterviews Inc. cards are gone")
+ok("TheInterviews" in html, "... while the tracked TheInterviews application row is still on the Applied tab")
+et._remember({"key": "t-round", "subject": f"Megersa, your first-round interview for {ROLE} at TheInterviews", "date": "Dec 4",
+              "sender": "TheInterviews <hello@theinterviews.ai>"}, [], "interview", False)
+ok(keys() == [], "a dismissed card stays gone after an email check re-records it")
+ok(client.post("/invites/review", data={"key": "m-linked", "decision": "removed"}).status_code == 404,
+   "an email linked to a tracked application can't be dismissed")
+with db.connect() as c:
+    ok(c.execute("SELECT * FROM jobs ORDER BY id").fetchall() == jobs_before and dashboard.outcome_counts() == counts_before,
+       "dismissing changed no job, outcome or Interview / Waiting / Rejected count")
+    ok(c.execute("SELECT outcome FROM jobs WHERE id=1").fetchone()[0] == "interview",
+       "the tracked TheInterviews application still shows Interview")
 
 print("\nall invite-ignore tests passed" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)

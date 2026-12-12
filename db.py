@@ -150,7 +150,7 @@ INVITE_DECISIONS = ("kept", "removed")
 INVITE_IGNORE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS invite_ignores (      -- your "ignore invites like this" rules (unlinked invites only)
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind       TEXT NOT NULL,                     -- sender | company | subject
+    kind       TEXT NOT NULL,                     -- sender | company
     value      TEXT NOT NULL,                     -- lowercase; company rules without legal suffixes ('theinterviews')
     created_at TEXT NOT NULL,
     UNIQUE (kind, value)
@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS email_senders (       -- sender of a classified threa
     sender  TEXT NOT NULL
 );
 """
-INVITE_IGNORE_KINDS = ("sender", "company", "subject")
+INVITE_IGNORE_KINDS = ("sender", "company")
 DIGEST_SCHEMA = """
 CREATE TABLE IF NOT EXISTS digest_runs (         -- one row per local day: claimed before sending, so it goes out once
     day        TEXT PRIMARY KEY,                  -- YYYY-MM-DD (New York)

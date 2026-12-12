@@ -365,8 +365,7 @@ def review_invite(request: Request, key: str = Form(...), decision: str = Form(.
 
 @app.post("/invites/ignore", response_class=HTMLResponse)
 def ignore_invites(request: Request, kind: str = Form(...), value: str = Form(...)):
-    """Ignore unlinked invites from a sender / naming a company / with a subject phrase (now and in later email
-    checks). Only invite_ignores changes: tracked applications, their outcomes and linked emails are never touched."""
+    """Ignore unlinked invites from a sender / naming a company (now and in later email checks). Only invite_ignores changes: tracked applications, their outcomes and linked emails are never touched."""
     import email_tracker
     if kind not in db.INVITE_IGNORE_KINDS:
         return HTMLResponse("bad kind", status_code=400)

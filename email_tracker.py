@@ -132,7 +132,7 @@ def guess_company(subject: str) -> str:
 def untracked_invites(days: int = 14, include_ignored: bool = False) -> list[dict]:
     """Interview / assessment emails that no tracked application matched, for the dashboard (newest first).
     'Remove'd ones are hidden for good; 'Keep'-ed ones stay listed (marked kept) even after the `days` window.
-    Ones matching an ignore rule (sender / company / subject) are left out unless `include_ignored`; each item's
+    Ones matching an ignore rule (sender / company) are left out unless `include_ignored`; each item's
     'ignored' is then the matching rule (or None)."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
     with db.connect() as c:
@@ -179,15 +179,14 @@ def ignore_rules(c=None) -> list[dict]:
 
 
 def ignored_by(item: dict, rules: list[dict]) -> dict | None:
-    """The first rule that hides this unlinked invite, if any. Sender rules match part of the sender (name or
-    address); company rules the guessed company or the company named as a whole word in the subject; subject rules
-    any part of the subject."""
+    """The first rule that hides this unlinked invite, if any. Sender rules match the sender's address (or name);
+    company rules the guessed company, or the company named as a whole word in the subject."""
     subject = (item.get("subject") or "").lower()
     sender = (item.get("sender") or "").lower()
     company = ignore_value("company", item.get("company") or "")
     for r in rules:
         v = r["value"]
-        if (r["kind"] == "sender" and sender and v in sender) or (r["kind"] == "subject" and v in subject) or \
+        if (r["kind"] == "sender" and sender and v in sender) or \
                 (r["kind"] == "company" and (company == v or _term_in(v, _hay(subject)))):
             return r
     return None
