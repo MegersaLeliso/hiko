@@ -333,7 +333,7 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
     return templates.TemplateResponse(request, "_table.html", {
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
         "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(),
-        **(_invites_ctx() if name == "applied" else {"untracked": [], "ignore_rules": []})})
+        **(_invites_ctx(q, outcome, source) if name == "applied" else {"untracked": [], "ignore_rules": []})})
 
 
 @app.post("/jobs/{job_id}/outcome", response_class=HTMLResponse)
@@ -353,37 +353,45 @@ MAIL_LOG = LOG_DIR / "mail_check.log"
 
 @app.post("/invites/review", response_class=HTMLResponse)
 def review_invite(request: Request, key: str = Form(...), decision: str = Form(...)):
-    """Keep / Remove an invite email not linked to a tracked application. Only invite_reviews changes:
-    no job row (and so no Interviews / Waiting count) is touched. Returns the refreshed invites section."""
+    """Remove (or keep) an "interview from others" row: an invite email not linked to a tracked application. Only
+    invite_reviews changes: no job row (and so no Interviews / Waiting / Rejected count) is touched. A removed row is
+    swapped out with the empty response; a kept one is re-rendered."""
     import email_tracker
     if decision not in db.INVITE_DECISIONS:
         return HTMLResponse("bad decision", status_code=400)
     if not email_tracker.review_invite(key, decision):
         return HTMLResponse("unknown invite", status_code=404)
-    return templates.TemplateResponse(request, "_invites.html", _invites_ctx())
+    if decision == "removed":
+        return HTMLResponse("")
+    u = next((u for u in email_tracker.untracked_invites(14) if u["key"] == key), None)
+    return templates.TemplateResponse(request, "_invite_row.html", {"u": u}) if u else HTMLResponse("")
 
 
 @app.post("/invites/ignore", response_class=HTMLResponse)
-def ignore_invites(request: Request, kind: str = Form(...), value: str = Form(...)):
-    """Ignore unlinked invites from a sender / naming a company (now and in later email checks). Only invite_ignores changes: tracked applications, their outcomes and linked emails are never touched."""
+def ignore_invites(request: Request, kind: str = Form(...), value: str = Form(...), q: str = Form(""),
+                   outcome: str = Form(""), source: str = Form("")):
+    """Ignore unlinked invites from a sender / naming a company (now and in later email checks), then re-render the
+    Applied table. Only invite_ignores changes: tracked applications, their outcomes and linked emails are never touched."""
     import email_tracker
     if kind not in db.INVITE_IGNORE_KINDS:
         return HTMLResponse("bad kind", status_code=400)
     if not email_tracker.add_ignore_rule(kind, value):
         return HTMLResponse("nothing to ignore (too short or unknown)", status_code=400)
-    return templates.TemplateResponse(request, "_invites.html", _invites_ctx())
+    return partial_tab(request, "applied", q=q, outcome=outcome, source=source)
 
 
 @app.post("/invites/unignore", response_class=HTMLResponse)
-def unignore_invites(request: Request, rule_id: int = Form(...)):
+def unignore_invites(request: Request, rule_id: int = Form(...), q: str = Form(""), outcome: str = Form(""),
+                     source: str = Form("")):
     import email_tracker
     if not email_tracker.remove_ignore_rule(rule_id):
         return HTMLResponse("unknown rule", status_code=404)
-    return templates.TemplateResponse(request, "_invites.html", _invites_ctx())
+    return partial_tab(request, "applied", q=q, outcome=outcome, source=source)
 
 
-def _invites_ctx() -> dict:
-    """Unlinked invites still to show, plus your ignore rules with how many invites each one hides right now."""
+def _invites_ctx(q: str = "", outcome: str = "", source: str = "") -> dict:
+    """"Interview from others" rows for the Applied table (unlinked invites matching the current search / outcome
+    filter; none when filtering by source or by Waiting / Rejected), plus your ignore rules and what each one hides."""
     import email_tracker
     try:
         try:
@@ -398,7 +406,9 @@ def _invites_ctx() -> dict:
         rules = []
     for r in rules:
         r["hidden"] = sum(1 for u in items if (u.get("ignored") or {}).get("id") == r["id"])
-    return {"untracked": [u for u in items if not u.get("ignored")], "ignore_rules": rules}
+    shown = [u for u in items if not u.get("ignored") and not source and outcome in ("", u.get("outcome"))
+             and (not q or q.lower() in f"{u.get('company', '')} {u.get('subject', '')} {u.get('sender', '')}".lower())]
+    return {"untracked": shown, "ignore_rules": rules}
 
 
 def mail_status_ctx() -> dict:

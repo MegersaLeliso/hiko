@@ -35,9 +35,7 @@
 </div>
 {% endif %}
 
-{% if tab == 'applied' %}{% include "_invites.html" %}{% endif %}
-
-{% if not jobs %}
+{% if not jobs and not untracked %}
 <div class="empty">
   <div class="font-display text-lg font-semibold">{{ 'Nothing needs you right now' if tab == 'needs' else 'Nothing here yet' }}</div>
   <div class="meta mt-1">{{ 'Every blocked job is handled.' if tab == 'needs' else 'Jobs show up here as the pipeline runs.' }}</div>
@@ -54,6 +52,7 @@
     </tr>
   </thead>
   <tbody>
+  {% if tab == 'applied' %}{% for u in untracked %}{% include "_invite_row.html" %}{% endfor %}{% endif %}
   {% for j in jobs %}
     {% set bk = (j.blocker_reason | blocker_kind) if tab == 'needs' else None %}
     <tr {% if bk %}data-kind="{{ bk[0] }}"{% endif %}>
@@ -117,6 +116,16 @@
     </tr>
   {% endfor %}
   </tbody>
+  {% if tab == 'applied' and ignore_rules %}
+  <tfoot>
+    <tr class="row-rules"><td colspan="3" class="meta">
+      {% for r in ignore_rules %}<span class="rule">Ignoring {{ r.kind }} “{{ r.value }}”{% if r.get('hidden') %} ({{ r.hidden }} hidden){% endif %}
+        <button class="btn btn-sm" hx-post="/invites/unignore" hx-target="#tab-body" hx-include="#search,#source"
+                hx-vals='{{ {"rule_id": r.id, "outcome": outcome or ""} | tojson }}' title="Show matching invites again">Stop ignoring</button></span>
+      {% endfor %}
+    </td></tr>
+  </tfoot>
+  {% endif %}
 </table>
 </div>
 {% endif %}

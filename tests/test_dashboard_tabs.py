@@ -49,7 +49,9 @@ ok("AppliedCo" in r.text and "ManualCo" in r.text, "Applied list shows submitted
 ok("BlockedCo" not in r.text and "Blocked by" not in r.text and "/retry" not in r.text,
    "Applied list is NOT the Needs Me queue (no Blocked by / Retry)")
 ok("<th>Outcome</th>" in r.text, "Applied list has the Outcome column")
-ok('id="invites"' in r.text and "Acme Labs" in r.text, "Applied view includes the unlinked-invites section")
+ok('class="row-others"' in r.text and "Acme Labs" in r.text and "Interview from others" in r.text,
+   "Applied table includes unlinked invites as 'interview from others' rows")
+ok('id="invites"' not in r.text, "no separate invites card above the table")
 
 r = client.get("/partials/tab/needs")
 ok(r.status_code == 200 and view(r.text) == "needs" and "BlockedCo" in r.text and "AppliedCo" not in r.text,
@@ -68,7 +70,7 @@ orig = et.untracked_invites
 et.untracked_invites = lambda days=14: [{"outcome": "interview", "subject": "Old-style invite", "when": "Dec 1", "company": "OldCo"}]
 r = client.get("/partials/tab/applied")
 ok(r.status_code == 200 and view(r.text) == "applied" and "OldCo" in r.text, "legacy invite dicts (no key/kept) still render Applied")
-ok('"decision"' not in r.text.split('id="invites"')[1].split("</section>")[0], "no Keep/Remove buttons without an invite key")
+ok('"decision"' not in r.text, "no Remove button without an invite key")
 
 
 def boom(days=14):

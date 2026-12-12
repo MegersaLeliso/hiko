@@ -122,15 +122,16 @@ ok(any("Acme Labs" in s for s in subjects) and any("availability" in s for s in 
 client = TestClient(dashboard.app)
 html = client.get("/partials/tab/applied").text
 ok("Acme Labs" in html and "TheInterviews Inc." not in html and "first-round" not in html, "Applied tab hides ignored invites")
-ok("Ignoring company “theinterviews” · 2 hidden" in html, "rule list shows what each rule hides")
-ok("Ignoring sender “noreply@theinterviews.ai” · 1 hidden" in html, "sender rule listed with its hidden count")
-ok('"kind": "company", "value": "Acme Labs"' in html and "from jobs@acmelabs.com" in html and
-   '"kind": "sender", "value": "jobs@acmelabs.com"' in html, "Ignore company / Ignore sender buttons and sender shown")
+ok("Ignoring company “theinterviews” (2 hidden)" in html, "rule footer shows what each rule hides")
+ok("Ignoring sender “noreply@theinterviews.ai” (1 hidden)" in html, "sender rule listed with its hidden count")
+ok('"kind": "company", "outcome": "", "value": "Acme Labs"' in html and "from jobs@acmelabs.com" in html and
+   '"kind": "sender", "outcome": "", "value": "jobs@acmelabs.com"' in html, "row menu has Ignore company / Ignore sender; sender shown")
 ok('value="subject"' not in html and "subject contains" not in html, "no subject-substring ignore box")
-ok("✕ Dismiss" in html and "Remove this invite from the list?" not in html, "each card has a one-click Dismiss (no confirm)")
+ok("✕ Remove" in html and "hx-confirm=\"Remove" not in html, "each interview-from-others row has a one-click Remove")
 
 r = client.post("/invites/ignore", data={"kind": "sender", "value": "talent@hooli.com"})
-ok(r.status_code == 200 and "availability" not in r.text and 'id="invites"' in r.text, "ignore endpoint returns the refreshed section")
+ok(r.status_code == 200 and "availability" not in r.text and 'data-view="applied"' in r.text,
+   "ignore endpoint returns the refreshed Applied table")
 ok(client.post("/invites/ignore", data={"kind": "nope", "value": "Hooli"}).status_code == 400, "bad kind -> 400")
 ok(client.post("/invites/ignore", data={"kind": "subject", "value": "Spring Boot"}).status_code == 400, "subject kind -> 400")
 ok(client.post("/invites/ignore", data={"kind": "company", "value": "Unknown company"}).status_code == 400, "unusable value -> 400")
@@ -144,33 +145,32 @@ ok(dashboard.outcome_counts() == before_counts, "endpoints left application coun
 for k in ("m-acme", "m-new"):
     et.review_invite(k, "removed")
 html = client.get("/partials/tab/applied").text
-ok('id="invites"' in html and "is-empty" not in html and "Stop ignoring" in html, "rules stay reachable when nothing is listed")
+ok("row-others" not in html and "Stop ignoring" in html, "rules stay reachable when no invite row is listed")
 for r in et.ignore_rules():
     et.remove_ignore_rule(r["id"])
 html = client.get("/partials/tab/applied").text
 ok(set(keys()) == {"t-inc", "t-round", "t-unknown"} and "TheInterviews Inc." in html,
-   "with every rule gone the ignored invites come back (only Dismiss is permanent)")
+   "with every rule gone the ignored invites come back (only Remove is permanent)")
 
-# ---- Dismiss the three noisy cards one by one, no rules: gone for good, tracked applications untouched
+# ---- Remove the three noisy rows one by one, no rules: gone for good, tracked applications untouched
 with db.connect() as c:
     jobs_before = c.execute("SELECT * FROM jobs ORDER BY id").fetchall()
 counts_before = dashboard.outcome_counts()
 for k in ("t-unknown", "t-round", "t-inc"):
     r = client.post("/invites/review", data={"key": k, "decision": "removed"})
-    ok(r.status_code == 200 and 'id="invites"' in r.text, f"Dismiss {k} returns the refreshed section")
+    ok(r.status_code == 200 and r.text.strip() == "", f"Remove {k} swaps its row out")
 html = client.get("/partials/tab/applied").text
-section = html[html.index('<section id="invites"'):html.index("</section>", html.index('<section id="invites"'))]
-ok(keys() == [] and "TheInterviews" not in section and "is-empty" in section,
-   "Unknown company / TheInterviews / TheInterviews Inc. cards are gone")
+ok(keys() == [] and "row-others" not in html and "Spring Boot" not in html,
+   "Unknown company / TheInterviews / TheInterviews Inc. rows are gone")
 ok("TheInterviews" in html, "... while the tracked TheInterviews application row is still on the Applied tab")
 et._remember({"key": "t-round", "subject": f"Megersa, your first-round interview for {ROLE} at TheInterviews", "date": "Dec 4",
               "sender": "TheInterviews <hello@theinterviews.ai>"}, [], "interview", False)
-ok(keys() == [], "a dismissed card stays gone after an email check re-records it")
+ok(keys() == [], "a removed row stays gone after an email check re-records it")
 ok(client.post("/invites/review", data={"key": "m-linked", "decision": "removed"}).status_code == 404,
-   "an email linked to a tracked application can't be dismissed")
+   "an email linked to a tracked application can't be removed")
 with db.connect() as c:
     ok(c.execute("SELECT * FROM jobs ORDER BY id").fetchall() == jobs_before and dashboard.outcome_counts() == counts_before,
-       "dismissing changed no job, outcome or Interview / Waiting / Rejected count")
+       "removing changed no job, outcome or Interview / Waiting / Rejected count")
     ok(c.execute("SELECT outcome FROM jobs WHERE id=1").fetchone()[0] == "interview",
        "the tracked TheInterviews application still shows Interview")
 

@@ -1,4 +1,4 @@
-"""Keep / Remove for invite emails not linked to a tracked application (dashboard Applied tab).
+"""Keep / Remove for invite emails not linked to a tracked application ("interview from others" rows, Applied tab).
 Throwaway DB, no browser, no mail: choices persist across reloads and email checks, and never change job outcomes."""
 import sys, tempfile, warnings
 from datetime import datetime, timedelta, timezone
@@ -97,30 +97,35 @@ subjects = [x.get("subject", "") for xs in d.get("new", {}).values() for x in xs
 ok(not any("HackerRank" in s for s in subjects), "digest skips a removed invite")
 ok(any("Acme Labs" in s for s in subjects), "digest still lists a kept invite")
 
-# ---- dashboard: section on the Applied tab, buttons, endpoint
+# ---- dashboard: "interview from others" rows inside the Applied table, Remove per row
 client = TestClient(dashboard.app)
 html = client.get("/partials/tab/applied").text
-ok('id="invites"' in html and "Invite emails not linked to a tracked application" in html, "Applied tab renders the invites section")
-ok("Acme Labs" in html and "Kept" in html and "HackerRank" not in html, "section shows kept invite, hides removed one")
-ok(html.count('"decision": "removed"') == 2 and html.count('"decision": "kept"') == 1,
-   "Remove on every item, Keep only on items not yet kept")
+tbody = html[html.index("<tbody>"):html.index("</tbody>")]
+ok(tbody.count('class="row-others"') == 2 and "Interview from others" in tbody, "unlinked invites are rows in the Applied table")
+ok(tbody.index("row-others") < tbody.index("Co1"), "interview-from-others rows come first")
+ok("Acme Labs" in tbody and "Kept" in tbody and "HackerRank" not in tbody, "table shows kept invite, hides removed one")
+ok(tbody.count('"decision": "removed"') == 2 and '"decision": "kept"' not in tbody, "a Remove control on every unlinked row")
 ok("Dec 7" in html, "timestamp shown")
 ok("<b>&" not in html, "subject is HTML-escaped")
-ok('id="invites"' not in client.get("/partials/tab/needs").text, "section only on the Applied tab")
+ok("row-others" not in client.get("/partials/tab/needs").text, "rows only on the Applied tab")
+ok("row-others" not in client.get("/partials/tab/applied", params={"outcome": "waiting"}).text,
+   "Waiting filter shows no interview-from-others rows")
+ok("Acme Labs" in client.get("/partials/tab/applied", params={"outcome": "interview"}).text, "Interviews filter includes them")
+ok("Weird" not in client.get("/partials/tab/applied", params={"q": "Acme"}).text, "search filters them too")
 
 r = client.post("/invites/review", data={"key": "m-weird", "decision": "kept"})
-ok(r.status_code == 200 and 'id="invites"' in r.text and r.text.count("badge-kept") == 2, "Keep endpoint returns the refreshed section")
+ok(r.status_code == 200 and r.text.count('class="row-others"') == 1 and "badge-kept" in r.text, "Keep re-renders that row")
 r = client.post("/invites/review", data={"key": "m-weird", "decision": "removed"})
-ok(r.status_code == 200 and "Weird" not in r.text, "Remove endpoint hides it in the refreshed section")
+ok(r.status_code == 200 and r.text.strip() == "", "Remove returns nothing, so the row is swapped out of the table")
 ok("Weird" not in client.get("/partials/tab/applied").text, "removal persists across a reload")
 ok(client.post("/invites/review", data={"key": "m-acme", "decision": "x"}).status_code == 400, "bad decision -> 400")
 ok(client.post("/invites/review", data={"key": "m-linked", "decision": "removed"}).status_code == 404, "linked email -> 404")
 ok(counts() == before_counts and jobs_snapshot() == before_jobs, "endpoint left application counts and jobs untouched")
 
-# removing the last one leaves an empty (hidden) swap target
+# removing the last one leaves only tracked applications in the table
 et.review_invite("m-acme", "removed")
 r = client.get("/partials/tab/applied").text
-ok('id="invites"' in r and "is-empty" in r, "empty section is kept as a hidden swap target")
+ok("row-others" not in r and "Co1" in r, "no interview-from-others rows left; tracked applications still listed")
 
 print("\nall invite-review tests passed" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)

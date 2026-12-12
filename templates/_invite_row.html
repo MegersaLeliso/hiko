@@ -1,0 +1,37 @@
+{# One "interview from others" row in the Applied table: an invite email no tracked application matched.
+   ✕ Remove dismisses it for good (POST /invites/review, the row swaps out); never changes a job or an outcome count. #}
+{% set others = ('Interview' if u.outcome == 'interview' else 'Assessment') ~ ' from others' %}
+{% set co = u.get('company') if u.get('company') and u.get('company') != 'Unknown company' else '' %}
+<tr class="row-others" data-others="1">
+  <td class="job">
+    <div class="co">{{ co or 'Unknown company' }} <span class="badge badge-others" title="An invite email that matched none of your tracked applications">{{ others }}</span>{% if u.get('kept') %} <span class="badge badge-kept">Kept</span>{% endif %}</div>
+    <div class="role invite-subj" title="{{ u.get('subject') or '' }}">“{{ (u.get('subject') or '')[:160] }}”</div>
+    <div class="meta">{{ u.get('when') or 'date unknown' }}{% if u.get('sender_addr') %} · from {{ u.sender_addr }}{% endif %}</div>
+  </td>
+  <td class="outcome">
+    <span class="badge badge-{{ u.outcome }}">{% if u.outcome == 'interview' %}<span class="star" aria-hidden="true">★</span> Interview{% else %}Assessment{% endif %}</span>
+    <div class="meta mt-1">not a tracked application</div>
+  </td>
+  <td class="status acts">
+    {% if u.get('key') %}
+    <div class="actions">
+      <button class="btn btn-sm btn-remove" hx-post="/invites/review" hx-target="closest tr" hx-swap="outerHTML"
+              hx-vals='{{ {"key": u.key, "decision": "removed"} | tojson }}' aria-label="Remove this interview from others"
+              title="Remove this invite email from the list for good (no tracked application changes)">✕ Remove</button>
+      {% if co or u.get('sender_addr') %}
+      <details class="menu">
+        <summary class="btn btn-sm btn-icon" aria-label="More actions" title="More actions">⋯</summary>
+        <div class="menu-panel">
+          {% if co %}<button class="menu-item danger" hx-post="/invites/ignore" hx-target="#tab-body" hx-include="#search,#source"
+                  hx-vals='{{ {"kind": "company", "value": co, "outcome": outcome or ""} | tojson }}'
+                  hx-confirm="Hide every unlinked invite naming {{ co }}, now and after later email checks? Tracked applications are not affected.">Ignore company “{{ co }}”</button>{% endif %}
+          {% if u.get('sender_addr') %}<button class="menu-item danger" hx-post="/invites/ignore" hx-target="#tab-body" hx-include="#search,#source"
+                  hx-vals='{{ {"kind": "sender", "value": u.sender_addr, "outcome": outcome or ""} | tojson }}'
+                  hx-confirm="Hide every unlinked invite from {{ u.sender_addr }}? Tracked applications are not affected.">Ignore sender {{ u.sender_addr }}</button>{% endif %}
+        </div>
+      </details>
+      {% endif %}
+    </div>
+    {% endif %}
+  </td>
+</tr>
