@@ -162,8 +162,11 @@ def _start(cmd: list[str], capture_stdout: bool = False, banner: str = "=== re-r
     if capture_stdout:
         LOG_FILE.write_text(banner + "\n")
         out = LOG_FILE.open("a")
+    # own session / process group: launchd kills the dashboard job's whole process group when the dashboard stops or
+    # restarts, which would otherwise kill a live run mid-application (email checks already start this way)
     _proc = subprocess.Popen([sys.executable, "-u", *cmd], cwd=str(ROOT), stdout=out,
-                             stderr=open(LOG_DIR / "pipeline.stderr", "w"), env={**os.environ, **(env or {})})
+                             stderr=open(LOG_DIR / "pipeline.stderr", "w"), env={**os.environ, **(env or {})},
+                             start_new_session=True)
     return True
 
 

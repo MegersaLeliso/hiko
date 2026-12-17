@@ -93,5 +93,24 @@ ok("htmx:responseError" in page and "htmx:sendError" in page and "showTabError" 
    "a failed tab load shows an error instead of leaving the previous view")
 ok("dataset.view !== currentTab()" in page, "a late answer for another tab triggers a reload of the selected tab")
 
+# ---- runs started from the dashboard live in their own session, so a dashboard restart (launchd kills the job's
+# process group) can never kill a live run
+import subprocess
+calls = []
+
+
+class FakePopen:
+    def __init__(self, *a, **k): calls.append(k)
+    def poll(self): return 0
+
+
+orig_popen, orig_running, orig_log = subprocess.Popen, dashboard.running, dashboard.LOG_DIR
+subprocess.Popen, dashboard.running, dashboard.LOG_DIR = FakePopen, (lambda: False), Path(tempfile.mkdtemp())
+try:
+    started = dashboard._start(["pipeline.py", "--dry-run"])
+finally:
+    subprocess.Popen, dashboard.running, dashboard.LOG_DIR = orig_popen, orig_running, orig_log
+ok(started and calls and calls[0].get("start_new_session") is True, "pipeline runs start in their own session (survive a dashboard restart)")
+
 print("\nall dashboard-tab tests passed" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)
