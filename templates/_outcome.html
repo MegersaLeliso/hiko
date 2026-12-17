@@ -6,5 +6,7 @@
     {% for x in outcomes %}<option value="{{ x }}" {% if x == o %}selected{% endif %}>{{ '★ ' if x == 'interview' }}{{ x | capitalize }}</option>{% endfor %}
   </select>
 </div>
+{% if j.get('email_url') and o in ('interview', 'assessment') %}<a class="email-link" href="{{ j.email_url }}" target="_blank" rel="noopener noreferrer"
+   title="Open the {{ o }} email in Gmail">Open email ↗</a>{% endif %}
 {% if j.outcome_note %}<div class="meta mt-1" title="{{ j.outcome_note }}">{{ j.outcome_note[:160] }}</div>{% endif %}
 {% else %}<span class="meta">—</span>{% endif %}

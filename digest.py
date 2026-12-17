@@ -194,13 +194,16 @@ def collect(c, now_utc: datetime) -> dict:
     covered: set[tuple[int, str]] = set()      # (job, outcome) listed as new in this digest
 
     # 1) e-mail threads classified since the previous digest (a 2nd interview invite for the same job counts again)
-    from email_tracker import guess_company, ignore_rules, ignored_by
+    from email_tracker import guess_company, ignore_rules, ignored_by, own_addresses, self_or_digest
+    own = own_addresses()
     removed = {k for (k,) in c.execute("SELECT msg_key FROM invite_reviews WHERE decision='removed'")}
     rules = ignore_rules(c)
     senders = dict(c.execute("SELECT msg_key, sender FROM email_senders"))
     for key, ids, outcome, subject, mail_date in c.execute(
             "SELECT msg_key, job_ids, outcome, subject, mail_date FROM email_outcomes WHERE outcome IN ('interview','assessment','rejected') "
             "AND processed_at > ? ORDER BY processed_at", (cutoff,)).fetchall():
+        if self_or_digest(senders.get(key, ""), subject or "", own):
+            continue                    # an earlier digest / your own email: never news (no digest-counts-itself loop)
         linked = json.loads(ids or "[]")
         if not linked and outcome in ("interview", "assessment"):
             if key in removed:          # you removed it on the dashboard: not news

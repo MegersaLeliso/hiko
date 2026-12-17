@@ -382,7 +382,9 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
     jobs = jobs[:TAB_LIMIT]
     approved = approved_sites()
     rvs = _latest_resumes([j["id"] for j in jobs]) if name in ("needs", "applied") else {}
+    links = _email_links([j["id"] for j in jobs]) if name == "applied" else {}
     for j in jobs:
+        j["email_url"] = links.get(j["id"], {}).get(j.get("outcome") or "")
         j["rv"] = rvs.get(j["id"])
         j["site_key"] = site_key(j.get("ats") or "unknown", j.get("apply_url") or "")
         j["site_approved"] = j["site_key"] in approved
@@ -404,7 +406,17 @@ def set_outcome(request: Request, job_id: int, outcome: str = Form(...)):
         c.execute("UPDATE jobs SET outcome=?, outcome_note=?, outcome_updated_at=? WHERE id=?",
                   (outcome, f"set by you on {db.to_local(db.now())}", db.now(), job_id))
         j = dict(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+    j["email_url"] = _email_links([job_id]).get(job_id, {}).get(outcome)
     return templates.TemplateResponse(request, "_outcome.html", {"j": j, "outcomes": db.OUTCOMES})
+
+
+def _email_links(ids: list[int]) -> dict[int, dict[str, str]]:
+    """Gmail links for interview / assessment outcomes; never fails the page (no link instead)."""
+    try:
+        import email_tracker
+        return email_tracker.outcome_email_links(ids)
+    except Exception:
+        return {}
 
 
 MAIL_LOG = LOG_DIR / "mail_check.log"

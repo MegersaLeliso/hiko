@@ -11,6 +11,8 @@
   <td class="outcome">
     <span class="badge badge-{{ u.outcome }}">{% if u.outcome == 'interview' %}<span class="star" aria-hidden="true">★</span> Interview{% else %}Assessment{% endif %}</span>
     <div class="meta mt-1">not a tracked application</div>
+    {% if u.get('email_url') %}<a class="email-link" href="{{ u.email_url }}" target="_blank" rel="noopener noreferrer"
+       title="Open this email in Gmail">Open email ↗</a>{% endif %}
   </td>
   <td class="status acts">
     {% if u.get('key') %}

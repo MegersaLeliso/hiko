@@ -144,12 +144,93 @@ def untracked_invites(days: int = 14, include_ignored: bool = False) -> list[dic
                          "AND COALESCE(r.decision, '') != 'removed' AND (e.processed_at > ? OR r.decision = 'kept') "
                          "ORDER BY e.processed_at DESC", (since,)).fetchall()
     out = []
+    own = own_addresses()
     for k, o, subj, d, snd, dec in rows:
+        if self_or_digest(snd or "", subj or "", own):
+            continue                    # your own digest / status / note-to-self mail is never an invite from others
         item = {"key": k, "outcome": o, "subject": subj or "", "when": d or "", "company": guess_company(subj or ""),
-                "sender": snd or "", "sender_addr": sender_address(snd or ""), "kept": dec == "kept"}
+                "sender": snd or "", "sender_addr": sender_address(snd or ""), "kept": dec == "kept",
+                "email_url": gmail_link(k)}
         item["ignored"] = ignored_by(item, rules)
         if include_ignored or not item["ignored"]:
             out.append(item)
+    return out
+
+
+# --- your own mail: never an interview / assessment from someone else -----------------------------------------------
+def own_addresses() -> set[str]:
+    """Your addresses: profile.json personal.email plus the digest recipient (data/digest.json "to"). Lowercase."""
+    out: set[str] = set()
+    try:
+        from config import PROFILE_PATH
+        out.add(str(json.loads(PROFILE_PATH.read_text())["personal"]["email"]).strip().lower())
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        import digest
+        to = (digest.load_config().get("to") or "").strip().lower()
+        if to:
+            out.add(to)
+    except Exception:
+        pass
+    return {a for a in out if "@" in a}
+
+
+def self_or_digest(sender: str, subject: str, own: set[str] | None = None) -> str | None:
+    """Why this thread is your own mail (Hiko's digest / status emails, notes to yourself), or None. Such threads are
+    never matched to applications and never listed as an interview or assessment."""
+    import digest
+    subj = re.sub(r"^\s*((re|fwd?|fw)\s*:\s*)+", "", subject or "", flags=re.I).strip()
+    if digest.DIGEST_SUBJECT_RX.match(subj):
+        return "Hiko digest / status email"
+    snd = (sender or "").strip()
+    if re.match(r"^me\b", snd, re.I):                   # Gmail labels your own messages "me"
+        return "sent by you"
+    addr = sender_address(snd)
+    if addr and addr in (own_addresses() if own is None else own):
+        return "sent from your own address"
+    return None
+
+
+GMAIL_THREAD_RX = re.compile(r"[0-9a-f]{12,20}")       # Gmail's legacy thread id (data-legacy-thread-id)
+
+
+def gmail_link(msg_key: str, account: str | None = None) -> str | None:
+    """Direct Gmail link to the thread behind an email_outcomes row, or None when the row has no real thread id (older
+    'sender|subject|date' keys) or the mailbox address is unknown: never a guessed link. The address goes in the URL
+    (/mail/u/<address>/) so it opens the right account even when several are signed in."""
+    tid = (msg_key or "").split("|", 1)[0]
+    if not GMAIL_THREAD_RX.fullmatch(tid):
+        return None
+    if account is None:
+        try:
+            from config import PROFILE_PATH
+            account = str(json.loads(PROFILE_PATH.read_text())["personal"]["email"]).strip()
+        except (OSError, ValueError, KeyError, TypeError):
+            account = ""
+    if "@" not in (account or ""):
+        return None
+    return f"https://mail.google.com/mail/u/{quote(account, safe='@')}/#all/{tid}"
+
+
+def outcome_email_links(job_ids: list[int], account: str | None = None) -> dict[int, dict[str, str]]:
+    """{job_id: {outcome: Gmail link}} from the newest classified email that set each interview / assessment."""
+    if not job_ids:
+        return {}
+    want = set(job_ids)
+    out: dict[int, dict[str, str]] = {}
+    with db.connect() as c:
+        rows = c.execute("SELECT msg_key, job_ids, outcome FROM email_outcomes WHERE outcome IN ('interview','assessment') "
+                         "AND job_ids NOT IN ('', '[]') ORDER BY processed_at").fetchall()
+    for key, ids, outcome in rows:                     # oldest first: a newer email about the same job wins
+        try:
+            linked = set(json.loads(ids or "[]")) & want
+        except ValueError:
+            continue
+        url = gmail_link(key, account) if linked else None
+        for jid in linked:
+            if url:
+                out.setdefault(jid, {})[outcome] = url
     return out
 
 
@@ -497,7 +578,7 @@ def apply_outcome(job: dict, outcome: str, note: str, role_known: bool, mail_dt:
 async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
     db.init_db()
     jobs = applied_jobs()
-    stats = {"emails": 0, "changed": 0, "receipts": 0, "unmatched": 0, "untracked": 0}
+    stats = {"emails": 0, "changed": 0, "receipts": 0, "unmatched": 0, "untracked": 0, "self": 0}
     if not jobs:
         log("[mail] no submitted applications to track")
         return stats
@@ -515,7 +596,13 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
         log(f"[mail] {len(seen)} new email thread(s) from the last {days} days to check against {len(jobs)} applications")
         # oldest first, so the newest email about a job wins
         items = sorted(seen.values(), key=lambda qr: _parse_mail_date(qr[1]["date"]) or datetime.max.replace(tzinfo=db.LOCAL_TZ))
+        own = own_addresses()
         for q, r in items:
+            why = self_or_digest(r["sender"], r["subject"], own)
+            if why:        # Gmail's -from:me misses mail you send yourself (the digest): never matched to a job or listed
+                stats["self"] += 1
+                _remember(r, [], "ignored", dry)
+                continue
             head = f"{r['sender']} {r['subject']} {r['snippet']}"
             pre, _ = match_jobs(r["sender"], r["subject"], r["snippet"], jobs)
             ats_mail = any(d.split(".")[0] in r["sender"].lower() for d in ATS_DOMAINS)
@@ -558,7 +645,8 @@ async def sync(ctx, days: int = 3, dry: bool = False, log=print) -> dict:
     finally:
         await tab.close()
     log(f"[mail] done: {stats['emails']} opened, {stats['changed']} status change(s), {stats['receipts']} receipts kept "
-        f"as waiting, {stats['untracked']} invite(s) not linked to an application, {stats['unmatched']} unrelated")
+        f"as waiting, {stats['untracked']} invite(s) not linked to an application, {stats['unmatched']} unrelated, "
+        f"{stats['self']} of your own (digest / sent by you) skipped")
     return stats
 
 

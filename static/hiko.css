@@ -253,3 +253,7 @@ summary:focus-visible, .seg button:focus-visible, .btn-ghost:focus-visible { out
 .badge-kind.kind-ai, .badge-kind.kind-timeout, .badge-kind.kind-stall { background: #eef2ff; color: #3730a3; }
 .badge-kind.kind-access { background: #fefce8; color: #854d0e; }
 .badge-kind.kind-closed { background: var(--surface-2); color: var(--ink-3); }
+
+/* Applied tab: direct link to the interview / assessment email */
+.email-link { display: inline-block; margin-top: .3rem; font-size: .75rem; font-weight: 500; color: #1d4ed8; text-decoration: none; }
+.email-link:hover { text-decoration: underline; }
