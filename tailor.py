@@ -55,6 +55,9 @@ GAP_RX: dict[str, str] = {
     "Excel": r"\bexcel\b", "Embedded": r"\bembedded\b|\bfirmware\b|\brtos\b", "Verilog/VHDL": r"\bverilog\b|\bvhdl\b",
     "Salesforce": r"\bsalesforce\b", "ServiceNow": r"\bservicenow\b", ".NET": r"\.net\b|\basp\.net\b",
 }
+# a gap skill that one of the candidate's OWN evidenced skills already covers (never added to the résumé, only not
+# flagged as missing): SQLite is a SQL database, so writing SQL against it is real SQL experience
+GAP_COVERED_BY: dict[str, set[str]] = {"SQL": {"SQLite"}}
 ROLE_RX: dict[str, str] = {
     "backend": r"\bback[- ]?end\b|\bserver[- ]side\b|\bapis?\b|\bmicroservices?\b",
     "frontend": r"\bfront[- ]?end\b|\bui\b|\buser interface\b|\breact\b|\bweb (pages?|design)\b",
@@ -171,6 +174,7 @@ def find_gaps(req: str, pref: str, have: set[str]) -> tuple[list[str], list[str]
         miss = []
         for s in _sentences(text):
             gaps = [g for g, rx in GAP_RX.items() if re.search(rx, s, re.I)]
+            gaps = [g for g in gaps if not GAP_COVERED_BY.get(g, set()) & have]
             if gaps and not any(re.search(SKILL_RX[h], s, re.I) for h in have):
                 miss += [g for g in gaps if g not in miss]
         return miss

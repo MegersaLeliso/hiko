@@ -1,12 +1,10 @@
 <div class="tab-view" data-view="{{ tab }}">
 {% if tab == 'needs' %}
-{% set counts = {} %}
-{% for j in jobs %}{% set k = (j.blocker_reason | blocker_kind)[0] %}{% set _ = counts.update({k: (counts.get(k) or 0) + 1}) %}{% endfor %}
 <div class="subbar">
   <div class="flex flex-wrap items-center gap-2">
     <button type="button" class="chip kind on" data-kind="" onclick="filterKind(this)">All <span class="n">{{ jobs|length }}</span></button>
-    {% for key, label in [('question', 'Questions'), ('access', 'Sign-in / CAPTCHA'), ('visa', 'Visa / Auth'), ('other', 'Other')] %}
-      {% if counts.get(key) %}<button type="button" class="chip kind" data-kind="{{ key }}" onclick="filterKind(this)">{{ label }} <span class="n">{{ counts[key] }}</span></button>{% endif %}
+    {% for key, label, n in kinds %}
+      <button type="button" class="chip kind" data-kind="{{ key }}" onclick="filterKind(this)">{{ label }} <span class="n">{{ n }}</span></button>
     {% endfor %}
   </div>
   <div class="flex items-center gap-2">
@@ -64,14 +62,16 @@
       </td>
       {% if tab == 'needs' %}
         <td class="blocker">
-          {% if bk[0] == 'visa' %}<span class="badge badge-risk mb-1">Visa / Auth — your answer needed</span>{% endif %}
-          {% set long = (j.blocker_reason or '')|length > 160 or ' | ' in (j.blocker_reason or '') %}
-          {% if long or j.run_log %}
+          {% if bk[0] in risk_kinds %}<span class="badge badge-risk mb-1">{{ risk_kinds[bk[0]] }}</span>
+          {% else %}<span class="badge badge-kind kind-{{ bk[0] }} mb-1">{{ bk[1] }}</span>{% endif %}
+          {% set raw = j.blocker_reason or '' %}{% set head = raw | blocker_headline %}
+          {% if head != raw or raw|length > 160 or ' | ' in raw or j.run_log %}
           <details class="more">
-            <summary><div class="clamp">{{ j.blocker_reason | blocker_html }}</div><span class="more-link">more</span></summary>
+            <summary><div class="clamp">{{ head | blocker_html }}</div><span class="more-link">more</span></summary>
+            {% if head != raw %}<div class="meta mt-1">Full error:</div><pre class="logpre">{{ raw }}</pre>{% endif %}
             {% if j.run_log %}<pre class="logpre">{{ j.run_log }}</pre>{% endif %}
           </details>
-          {% else %}{{ j.blocker_reason | blocker_html }}{% endif %}
+          {% else %}{{ raw | blocker_html }}{% endif %}
         </td>
         <td id="act-{{ j.id }}" class="acts">
           <div class="actions">

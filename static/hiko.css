@@ -247,3 +247,9 @@ summary:focus-visible, .seg button:focus-visible, .btn-ghost:focus-visible { out
 .badge-kept { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
 .btn-remove:hover { color: #b91c1c; border-color: #fca5a5; }
 .row-rules .rule { display: inline-flex; align-items: center; gap: 6px; margin-right: 12px; }
+
+/* Needs Me: per-row blocker group label (chips above filter by the same groups) */
+.badge-kind { background: var(--surface-2); color: var(--ink-2); font-weight: 500; }
+.badge-kind.kind-ai, .badge-kind.kind-timeout, .badge-kind.kind-stall { background: #eef2ff; color: #3730a3; }
+.badge-kind.kind-access { background: #fefce8; color: #854d0e; }
+.badge-kind.kind-closed { background: var(--surface-2); color: var(--ink-3); }

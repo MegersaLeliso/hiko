@@ -32,19 +32,66 @@ templates.env.filters["local"] = db.to_local
 app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
 
 # ---------------- presentation-only helpers (read-only; no behavior or data changes)
-BLOCKER_KINDS = [   # 5 triage groups; first match wins; visa/work-auth first so it is never hidden inside "questions"
+BLOCKER_KINDS = [   # triage groups; first match wins (the ORDER of this list is the matching precedence)
+    # visa / work-auth first so it is never hidden inside "questions" or "AI helper"
     ("visa", "Visa / Auth", re.compile(r"visa|sponsor|\bOPT\b|work authori|citizenship|U\.?S\. person", re.I)),
-    ("access", "Sign-in / CAPTCHA", re.compile(r"captcha|bot-check|robot|sign[- ]?in|log ?in|create an account|password|\bMFA\b|"
-                                              r"security code|verification code", re.I)),
-    ("question", "Questions", re.compile(r"not covered by profile|question", re.I)),
+    # a submit that may or may not have gone through: never blindly retried (see NO_RERUN)
+    ("unconfirmed", "Submit unconfirmed", re.compile(r"no confirmation after submit|not confirmed|do not (blindly )?resubmit", re.I)),
+    ("closed", "Closed posting", re.compile(r"posting (appears )?closed|no longer (accepting|available)|"
+                                           r"opportunity is currently not available|position (has been )?filled", re.I)),
+    # the question itself is fine; the AI helper (Gemini / Claude) errored: often fixed by a Retry once the API works
+    ("ai", "AI helper failed", re.compile(r"\b(Gemini|Claude|Anthropic)Error\b|AI helper (unavailable|error|returned malformed)", re.I)),
+    # before "access": a timed-out locator's call log quotes the sign-in button regex
+    ("timeout", "Page timeout / error", re.compile(r"TimeoutError|Timeout \d+ ?ms|timed out|net::ERR_|^Applier error:", re.I)),
+    ("access", "Sign-in / CAPTCHA", re.compile(r"captcha|bot-check|robot|sign[- ]?in|log ?in|create an account|portal account|"
+                                              r"password|\bMFA\b|multi-factor|security code|verification (code|email)", re.I)),
+    ("stall", "Step / Submit stalled", re.compile(r"no Next or Submit|locate the (Submit|Next)|gave up after \d+ form pages|"
+                                                 r"form never appeared|no application form found|visible browser|"
+                                                 r"no application form fields|button stayed disabled|"
+                                                 r"would not keep|no matching option", re.I)),
+    ("question", "Questions", re.compile(r"not covered by profile|question|required (GPA|portfolio|cover letter|middle)", re.I)),
+    ("resume", "Résumé fit / upload", re.compile(r"résumé|resume", re.I)),
 ]
+KIND_ORDER = ("visa", "unconfirmed", "question", "ai", "access", "timeout", "stall", "resume", "closed", "other")  # chip order
+KIND_LABELS = {k: label for k, label, _ in BLOCKER_KINDS} | {"other": "Other"}
+RISK_KINDS = {"visa": "Visa / Auth — your answer needed", "unconfirmed": "Submit unconfirmed — check before resubmitting"}
 
 
 def blocker_kind(reason: str | None) -> tuple[str, str]:
     for key, label, rx in BLOCKER_KINDS:
         if rx.search(reason or ""):
             return key, label
-    return "other", "Other"          # site / form / résumé / anything else
+    return "other", "Other"          # LinkedIn / assessments / anything else
+
+
+def kind_counts(jobs: list[dict]) -> list[tuple[str, str, int]]:
+    """[(key, label, n)] for the Needs Me chips, in KIND_ORDER, empty groups left out; the n's sum to len(jobs)."""
+    n: dict[str, int] = {}
+    for j in jobs:
+        k = blocker_kind(j.get("blocker_reason"))[0]
+        n[k] = n.get(k, 0) + 1
+    return [(k, KIND_LABELS[k], n[k]) for k in KIND_ORDER if n.get(k)]
+
+
+_DEBUG_TAIL = re.compile(r"\s*(Call log:|=+ logs =+).*$|:\s*(checkboxes|inputs|buttons|fields|selects|options):.*$", re.I | re.S)
+_TIMEOUT = re.compile(r"(?:Applier error:\s*)?TimeoutError:\s*([\w.]+):\s*Timeout (\d+)\s*ms exceeded\.?", re.I)
+
+
+def blocker_headline(reason: str | None) -> str:
+    """Short, readable version of a blocker for the row (the full text stays under "more"): drops Playwright call logs
+    and form-scan dumps and rewrites raw timeouts. Presentation only: the stored blocker_reason is never changed."""
+    out = []
+    for part in (reason or "").split(" | "):
+        part = _DEBUG_TAIL.sub("", part.strip()).strip()
+        m = _TIMEOUT.search(part)
+        if m:
+            part = (f"Timed out after {int(m.group(2)) // 1000} s waiting for the page ({m.group(1)}) — "
+                    "slow page or the button never appeared; Retry, or open it and apply manually")
+        if len(part) > 240:
+            part = part[:237].rstrip() + "…"
+        if part:
+            out.append(part)
+    return " | ".join(out)
 
 
 def blocker_html(reason: str | None) -> Markup:
@@ -60,6 +107,7 @@ def blocker_html(reason: str | None) -> Markup:
 
 templates.env.filters["blocker_kind"] = blocker_kind
 templates.env.filters["blocker_html"] = blocker_html
+templates.env.filters["blocker_headline"] = blocker_headline
 
 
 def momentum() -> dict:
@@ -332,7 +380,8 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
         j["shot"] = shot.name if shot.exists() else None
     return templates.TemplateResponse(request, "_table.html", {
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
-        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(),
+        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(), "kinds": kind_counts(jobs) if name == "needs" else [],
+        "risk_kinds": RISK_KINDS,
         **(_invites_ctx(q, outcome, source) if name == "applied" else {"untracked": [], "ignore_rules": []})})
 
 

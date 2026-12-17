@@ -431,6 +431,12 @@ def common_rules(f, p, label, L, kind, req, choice):
         return tc("High School Diploma", [r"high school|secondary|\bged\b|diploma"], query="High School")
     if _has(r"(education|degree)[^?]{0,20}(completed )?once you('ve| have)? graduat|(degree|level of education) (you will|you'll) (have|obtain|complete|earn)", L):
         return tc("Bachelor's Degree", [r"^(?!.*(master|m\.?b\.?a|doctor|ph\.?d|associate)).*bachelor", r"\bb\.?a\.?\b|\bb\.?s\.?\b"], query="Bachelor")
+    # "Have you completed your undergraduate (or graduate) degree?" -> No, ONLY when the profile's highest completed degree is
+    # a high-school diploma (a fact you entered); "will you have completed ... by" wording is not matched here
+    if _has(r"^(have|did) you (already )?(complete|completed|finish|finished|earn|earned|obtain|obtained|receive|received) "
+            r"(your |a |an )?(undergraduate|bachelor'?s?|college|university|4[- ]year)( or graduate)? degree", L) and \
+            _has(r"high school|secondary|\bged\b", str((p.get("standard_answers") or {}).get("highest_completed_degree") or "")):
+        return tc("No", NO, note="highest completed degree is a high-school diploma (profile)")
     if choice and _has(r"type of (opportunit(y|ies)|role|position|employment|job)s?[^?]{0,30}(interested|looking|seeking)|"
                        r"(interested|looking) (in|for) (an? )?(internship|full[- ]time|co-?op)", L):
         return Answer("choice", [r"^\s*internships?\b", r"\bintern(ship)?s?\b"], query="Intern", note="seeking a Summer 2027 internship")
@@ -787,7 +793,10 @@ def resolve(f: dict, p: dict) -> Answer:
         return Answer("text", order[n - 1]) if n <= 3 and order[n - 1] else optional_skip()
     if _has(r"^supporting documents( and urls)?$", L):
         return Answer("skip", "section heading (résumé uploaded separately; links filled below)")
-    if _has(r"^middle (name|initial)", L):
+    if _has(r"^(legal |full )?middle (name|initial)", L):
+        mid = str(per.get("middle_name") or "").strip()       # only ever what you put in profile.json personal.middle_name
+        if mid:
+            return Answer("text", mid[0] if _has(r"initial", L) else mid, note="middle name (profile)")
         return Answer("skip", "no middle name in profile") if not req else Answer("block", f"Required middle name (not in profile): “{label}”")
     if _has(r"twitter|x\.com|dribbble|behance|stack ?overflow|kaggle|leetcode", L):
         return optional_skip()
