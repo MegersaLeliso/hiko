@@ -2,9 +2,12 @@
 {% if tab == 'needs' %}
 <div class="subbar">
   <div class="flex flex-wrap items-center gap-2">
-    <button type="button" class="chip kind on" data-kind="" onclick="filterKind(this)">All <span class="n">{{ jobs|length }}</span></button>
+    {# group chips reload the tab filtered on the server, so a group is never cut off by the row limit #}
+    <button type="button" class="chip kind {{ 'on' if not kind }}" data-kind="" hx-get="/partials/tab/needs" hx-target="#tab-body"
+            hx-include="#search,#source" hx-sync="#tab-body:replace">All <span class="n">{{ total }}</span></button>
     {% for key, label, n in kinds %}
-      <button type="button" class="chip kind" data-kind="{{ key }}" onclick="filterKind(this)">{{ label }} <span class="n">{{ n }}</span></button>
+      <button type="button" class="chip kind {{ 'on' if kind == key }}" data-kind="{{ key }}" hx-get="/partials/tab/needs?kind={{ key }}"
+              hx-target="#tab-body" hx-include="#search,#source" hx-sync="#tab-body:replace">{{ label }} <span class="n">{{ n }}</span></button>
     {% endfor %}
   </div>
   <div class="flex items-center gap-2">
@@ -33,6 +36,9 @@
 </div>
 {% endif %}
 
+{% if tab == 'needs' and shown_of > jobs|length %}
+<div class="meta mb-2">Showing the newest {{ jobs|length }} of {{ shown_of }}{% if kind %} in this group{% endif %}: pick a group or search to see the rest.</div>
+{% endif %}
 {% if not jobs and not untracked %}
 <div class="empty">
   <div class="font-display text-lg font-semibold">{{ 'Nothing needs you right now' if tab == 'needs' else 'Nothing here yet' }}</div>

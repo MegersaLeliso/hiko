@@ -96,6 +96,24 @@ ok("Submit unconfirmed â€” check before resubmitting" in html and "Visa / Auth â
 with db.connect() as c:
     ok(c.execute("SELECT blocker_reason FROM jobs WHERE id=1").fetchone()[0] == TIMEOUT, "stored blocker text is not modified")
 
+# ---- counts cover the WHOLE queue even when the table shows only TAB_LIMIT rows; a group filter runs before the limit
+orig_limit = dashboard.TAB_LIMIT
+dashboard.TAB_LIMIT = 2
+cl = TestClient(dashboard.app)
+html = cl.get("/partials/tab/needs").text
+ok('>All <span class="n">4</span>' in html and html.count('<tr data-kind=') == 2, "All chip counts every Needs Me job, not just the rendered rows")
+ok("Showing the newest 2 of 4" in html, "a truncated table says so")
+ok(re.search(r'data-kind="timeout"[^>]*>Page timeout / error <span class="n">1</span>', html) is not None,
+   "group chip counts cover the whole queue")
+html = cl.get("/partials/tab/needs", params={"kind": "access"}).text
+ok(html.count('<tr data-kind="access"') == 1 and '<tr data-kind="timeout"' not in html, "?kind= shows only that group's rows")
+ok('class="chip kind on" data-kind="access"' in html and '>All <span class="n">4</span>' in html
+   and 'class="chip kind on" data-kind=""' not in html, "group view keeps the full counts and marks only its chip")
+ok("Showing the newest" not in html, "a small group is not truncated")
+ok(cl.get("/partials/tab/needs", params={"kind": "nonsense"}).status_code == 200, "unknown group falls back to All")
+ok('hx-get="/partials/tab/needs?kind=visa"' in html, "chips reload the tab on the server (no client-only filter)")
+dashboard.TAB_LIMIT = orig_limit
+
 # ---- profile fixes behind some blockers (example profile; never invents a value)
 BASE = json.loads((Path(__file__).resolve().parent.parent / "data" / "profile.example.json").read_text())
 

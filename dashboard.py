@@ -346,8 +346,11 @@ def outcome_counts() -> dict:
     return {"all": sum(rows.values()), **{o: rows.get(o, 0) for o in db.OUTCOMES}}
 
 
+TAB_LIMIT = 500          # rows rendered per tab (Needs Me group counts always cover the whole queue)
+
+
 @app.get("/partials/tab/{name}", response_class=HTMLResponse)
-def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", source: str = ""):
+def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", source: str = "", kind: str = ""):
     title, where, order = TABS[name]
     sql = f"SELECT * FROM jobs WHERE {where}"
     args: list = []
@@ -367,9 +370,16 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
         args.append(outcome)
     if name == "applied":
         order = OUTCOME_ORDER + order     # interviews first, then assessments, waiting, rejected, dry-runs
-    sql += f" ORDER BY {order} LIMIT 500"
+    sql += f" ORDER BY {order}" + ("" if name == "needs" else f" LIMIT {TAB_LIMIT}")
     with db.connect() as c:
         jobs = [dict(r) for r in c.execute(sql, args)]
+    kinds, total, kind = [], len(jobs), kind if kind in KIND_LABELS else ""
+    if name == "needs":      # group counts over EVERY matching row; the group filter runs before the row limit
+        kinds = kind_counts(jobs)
+        if kind:
+            jobs = [j for j in jobs if blocker_kind(j.get("blocker_reason"))[0] == kind]
+    shown_of = len(jobs)
+    jobs = jobs[:TAB_LIMIT]
     approved = approved_sites()
     rvs = _latest_resumes([j["id"] for j in jobs]) if name in ("needs", "applied") else {}
     for j in jobs:
@@ -380,8 +390,8 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
         j["shot"] = shot.name if shot.exists() else None
     return templates.TemplateResponse(request, "_table.html", {
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
-        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(), "kinds": kind_counts(jobs) if name == "needs" else [],
-        "risk_kinds": RISK_KINDS,
+        "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(), "kinds": kinds,
+        "kind": kind, "total": total, "shown_of": shown_of, "risk_kinds": RISK_KINDS,
         **(_invites_ctx(q, outcome, source) if name == "applied" else {"untracked": [], "ignore_rules": []})})
 
 

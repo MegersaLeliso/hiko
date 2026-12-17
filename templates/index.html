@@ -103,12 +103,6 @@ function goTab(name) {
   const b = document.querySelector('.tab[data-tab="' + name + '"]');
   if (b) { selectTab(b); htmx.trigger(b, 'click'); }
 }
-function filterKind(chip) {        // Needs Me: show one blocker group (client-side)
-  const k = chip.dataset.kind;
-  document.querySelectorAll('.chip.kind').forEach(c => c.classList.remove('on'));
-  chip.classList.add('on');
-  document.querySelectorAll('tr[data-kind]').forEach(r => { r.style.display = (!k || r.dataset.kind === k) ? '' : 'none'; });
-}
 </script>
 </body>
 </html>
