@@ -379,6 +379,7 @@ def test_gemini_failures_fail_closed_without_leaking_key():
             s = ai_answers.suggest(f, PROFILE, log=logs.append)
             ok(not s.ok and "AI helper unavailable" in s.escalate, f"gemini error ({expect}) -> Needs Me")
             ok(expect in logs[-1], f"gemini error is explained: {logs[-1]}")
+            ok(expect in s.escalate and FAKE_KEY not in s.escalate, f"Needs Me blocker says why: {s.escalate}")
             with db.connect() as c:
                 ok(c.execute("SELECT COUNT(*) FROM ai_answer_cache").fetchone()[0] == 0, f"gemini error not cached ({expect})")
     ok(all(FAKE_KEY not in line for line in logs), "the API key never appears in log lines")

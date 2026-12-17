@@ -392,7 +392,8 @@ def suggest(f: dict, p: dict, log=None) -> Suggestion | None:
         why = _describe_error(e)
         if log:
             log(f"AI helper unavailable: {why}")
-        return Suggestion(escalate=f"AI helper unavailable ({type(e).__name__})")   # short: keeps the dashboard bucket
+        # keep the reason (quota / key rejected / timeout ...) so Needs Me shows why; _describe_error never includes the key
+        return Suggestion(escalate=f"AI helper unavailable ({type(e).__name__}: {why[:80]})")
     if not isinstance(raw, dict):
         return Suggestion(escalate="AI helper returned malformed output")
     s = validate(raw, label, options, all_facts)
