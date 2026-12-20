@@ -56,6 +56,24 @@ async def settle(page, ms=1500):
     await page.wait_for_timeout(ms)
 
 
+# SmartRecruiters' <spl-button> keeps its <button> in a shadow root and its label ("Next") in the light DOM via a <slot>.
+# A click on that inner <button> is ignored by the page; a click on the slotted label goes through (seen on
+# jobs.smartrecruiters.com oneclick-ui, Dec 2026). Other portals' buttons are returned unchanged.
+SLOTTED_LABEL_HOSTS = ("SPL-BUTTON",)
+
+
+async def _slotted_label(target, el, rx):
+    host = await el.evaluate("e => { const h = e.getRootNode().host; return h ? h.tagName : ''; }")
+    if host not in SLOTTED_LABEL_HOSTS:
+        return None
+    labels = target.locator(host.lower()).filter(has_text=rx).locator("xpath=./*[normalize-space()]")
+    for i in range(min(await labels.count(), 6)):
+        lab = labels.nth(i)
+        if rx.search((await lab.inner_text()).strip()) and await lab.is_visible():
+            return lab
+    return None
+
+
 async def _visible_button(target, rx):
     for role in ("button", "link"):
         loc = target.get_by_role(role, name=rx)
@@ -64,7 +82,7 @@ async def _visible_button(target, rx):
             el = loc.nth(i)
             try:
                 if await el.is_visible() and await el.is_enabled():
-                    return el
+                    return await _slotted_label(target, el, rx) or el
             except Exception:
                 continue
     loc = target.locator("input[type=submit]:visible, input[type=button]:visible")

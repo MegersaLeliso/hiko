@@ -352,9 +352,12 @@
   });
   // the form section each field sits in ("Previous Employment", "Education", "Work Experience" …): the nearest
   // heading-like element before it, walking up the tree (used to tell an employment 'City' from the address 'City')
-  const HEAD = "h1, h2, h3, h4, h5, legend, [role=heading], .sectionHeader, [class*=sectionTitle i], [class*=section-title i], button[aria-expanded]";
+  const HEAD = "h1, h2, h3, h4, h5, legend, [role=heading], .sectionHeader, [class*=sectionTitle i], [class*=section-title i], button[aria-expanded], " +
+               "spl-typography-title";
+  // walks out of shadow roots too (SmartRecruiters keeps each field inside nested web components)
+  const parentOf = (a) => a.parentElement || (a.parentNode && a.parentNode.host) || null;
   const sectionOf = (el) => {
-    for (let a = el, depth = 0; a && depth < 14; depth++, a = a.parentElement) {
+    for (let a = el, depth = 0; a && depth < 14; depth++, a = parentOf(a)) {
       for (let p = a.previousElementSibling, k = 0; p && k < 40; p = p.previousElementSibling, k++) {
         const h = p.matches && p.matches(HEAD) ? p : (p.querySelectorAll ? [...p.querySelectorAll(HEAD)].pop() : null);
         const t = h && clean(h.innerText || "");
@@ -363,8 +366,9 @@
     }
     return "";
   };
+  const byBid = new Map(deepAll(document, "[data-bot-id]").map((e) => [e.dataset.botId, e]));
   for (const f of out) {
-    const el = document.querySelector(`[data-bot-id="${f.bid}"]`);
+    const el = byBid.get(f.bid);
     f.section = el ? sectionOf(el) : "";
   }
   return out;

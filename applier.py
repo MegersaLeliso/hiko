@@ -77,6 +77,36 @@ def approve_site(key: str) -> set[str]:
 
 
 # ------------------------------------------------------------------------- open form
+def greenhouse_closed(url: str) -> bool:
+    """Greenhouse sends a closed job to its board with ?error=true ("The job you are looking for is no longer open")."""
+    u = urlsplit(url or "")
+    return bool(re.search(r"(^|\.)greenhouse\.io$", u.netloc)) and bool(re.search(r"(^|&)error=true(&|$)", u.query))
+
+
+def greenhouse_board_guesses(url: str) -> list[str]:
+    """Board tokens to try for a company page's ?gh_jid= link: the site's name labels (careers.nintendo.com -> nintendo)."""
+    labels = [x for x in urlsplit(url or "").netloc.lower().split(".")
+              if x and x not in ("www", "careers", "jobs", "job", "boards", "apply", "com", "org", "net", "io", "co", "us", "ai")]
+    return list(dict.fromkeys(re.sub(r"[^a-z0-9]", "", x) for x in labels))[:3]
+
+
+async def greenhouse_embed_url(page: Page, url: str) -> str | None:
+    """The standard Greenhouse form for this exact job, or None. Only used when Greenhouse's public job API confirms
+    that the guessed board really has this job id (never a guess that isn't verified)."""
+    m = re.search(r"[?&]gh_jid=(\d+)", url or "")
+    if not m:
+        return None
+    jid = m.group(1)
+    for tok in greenhouse_board_guesses(url):
+        try:
+            r = await page.request.get(f"https://boards-api.greenhouse.io/v1/boards/{tok}/jobs/{jid}", timeout=10_000)
+            if r.status == 200 and str((await r.json()).get("id")) == jid:
+                return f"https://job-boards.greenhouse.io/embed/job_app?for={tok}&token={jid}"
+        except Exception:
+            continue
+    return None
+
+
 async def open_form(page: Page, url: str, ats: str) -> str:
     await page.goto(url, wait_until="domcontentloaded")
     try:
@@ -88,11 +118,23 @@ async def open_form(page: Page, url: str, ats: str) -> str:
     # (only when we're NOT already on the ATS itself; Lever/Ashby pages contain their own helper iframes)
     # (gh_jid=... company pages count as NOT on the ATS: the Greenhouse form lives in their iframe)
     on_ats = re.search(r"greenhouse\.io|jobs\.lever\.co|ashbyhq\.com", urlsplit(page.url).netloc) is not None
+    if greenhouse_closed(page.url):
+        raise Blocked("Posting appears closed (Greenhouse: the job is no longer open)")
+    framed = False
     for fr in ([] if on_ats else page.frames[1:]):
+        if greenhouse_closed(fr.url):
+            raise Blocked("Posting appears closed (Greenhouse: the job is no longer open)")
         if re.search(r"greenhouse\.io/embed/job_app|jobs\.lever\.co/[^/]+/[0-9a-f-]{36}|jobs\.ashbyhq\.com/[^/]+/[0-9a-f-]{36}", fr.url):
             await page.goto(fr.url, wait_until="domcontentloaded")
             ats = detect_ats(fr.url)
+            framed = True
             break
+    if not on_ats and not framed and ats == "greenhouse":
+        # company career page with ?gh_jid= but no embedded form (Stripe links to its own apply page, Nintendo hides it
+        # behind a login frame): open the same job's standard Greenhouse form, once the public API confirms the job
+        emb = await greenhouse_embed_url(page, url)
+        if emb:
+            await page.goto(emb, wait_until="domcontentloaded")
 
     if ats == "unknown":
         ats = detect_ats(page.url)  # redirects

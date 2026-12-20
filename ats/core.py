@@ -27,12 +27,13 @@ class NeedsVisible(Blocked):
 
 async def hard_blockers(page: Page, allow_login: bool = False) -> str | None:
     body = (await page.inner_text("body"))[:5000]
-    if re.search(r"just a moment|verify you are human|checking your browser|access denied|security check\s+support id", body, re.I):
+    if re.search(r"just a moment|verify you are human|checking your browser|access denied|security check\s+support id|"
+                 r"performing security verification", body, re.I):
         return "Bot-check / CAPTCHA page shown"
     if not allow_login and await page.locator("input[type=password]:visible").count():
         return "Account login required"
     # visible CAPTCHAs are not a blocker any more: ats/captcha.py asks you to solve them
-    if re.search(r"no longer (accepting|available)|position (has been )?(filled|closed)|job (is )?(closed|not found)", body, re.I):
+    if re.search(r"no longer (accepting|available|open)|position (has been )?(filled|closed)|job (is )?(closed|not found)", body, re.I):
         return "Posting appears closed"
     return None
 
@@ -155,7 +156,12 @@ MENU_PLACEHOLDER_RX = re.compile(r"^\s*(no options?( available)?|no results( fou
 
 
 UPLOAD_SEEN_JS = """([el, name, stem]) => {
-    const t = (document.body.innerText || '').toLowerCase();
+    // page text plus open shadow roots (SmartRecruiters shows the uploaded file name inside its web components)
+    const parts = [document.body.innerText || ''];
+    const walk = (root) => { for (const h of root.querySelectorAll('*')) if (h.shadowRoot) {
+        parts.push(h.shadowRoot.textContent || ''); walk(h.shadowRoot); } };
+    walk(document);
+    const t = parts.join(' ').toLowerCase();
     if (t.includes(name.toLowerCase())) return 'page shows ' + name;
     if (stem.length > 6 && t.includes(stem.toLowerCase().replace(/_/g, ' '))) return 'page shows ' + stem;
     if (stem.length > 6 && t.includes(stem.toLowerCase())) return 'page shows ' + stem;
@@ -185,6 +191,19 @@ async def _verify_upload(page: Page, el, ans: Answer) -> str:
     return f" (upload not confirmed: {seen or 'file name not shown'})"
 
 
+# An option's visible text. Web-component dropdowns (SmartRecruiters' spl-dropdown-item) render the label through a
+# <slot>, so the option's own innerText is "" while the page shows "Poughkeepsie, NY, US": read the slotted nodes too.
+OPTION_TEXTS_JS = r"""els => els.map(e => {
+    let t = (e.innerText || '').trim();
+    if (t) return t;
+    const parts = [];
+    for (const root of [e, e.shadowRoot].filter(Boolean))
+        for (const s of root.querySelectorAll('slot'))
+            for (const n of s.assignedNodes({flatten: true})) parts.push(n.innerText ?? n.textContent ?? '');
+    t = parts.join(' ').replace(/\s+/g, ' ').trim();
+    return t || (e.getAttribute('aria-label') || '').trim(); })"""
+
+
 async def _choose_combobox(page: Page, el, ans: Answer) -> str | None:
     is_button = await el.evaluate("e => e.tagName === 'BUTTON' || (e.tagName === 'DIV' && e.getAttribute('role') === 'combobox')")
     try:
@@ -207,7 +226,7 @@ async def _choose_combobox(page: Page, el, ans: Answer) -> str | None:
     async def visible_options():
         loc = await _combobox_options(page, el)
         # one round-trip for all option texts (Workday's country list has ~250 entries; the US is near the end)
-        texts = [t.strip() for t in await loc.evaluate_all("els => els.map(e => e.innerText)")]
+        texts = [t.strip() for t in await loc.evaluate_all(OPTION_TEXTS_JS)]
         # react-select / Greenhouse menus show "No options" / "Loading..." while the real options load: not options
         return loc, [t for t in texts if not MENU_PLACEHOLDER_RX.match(t)]
 

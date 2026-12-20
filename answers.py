@@ -602,6 +602,10 @@ def resolve(f: dict, p: dict) -> Answer:
                 re.search(r"\b(upload|attach|add) (your |a )?(resume|résumé|cv)\b|^\s*(resume|résumé|cv)\b", near, re.I | re.M) and \
                 not re.search(r"transcript|cover letter|writing sample|portfolio", near, re.I):
             return _resume_upload(p, note="résumé upload (from the surrounding text)")
+        # a generic drop box whose section heading is exactly "Resume" / "CV" (SmartRecruiters "Choose a file or drop it here")
+        if _has(r"^(choose|select|upload|browse|attach|add|drop)\b.*\b(file|files|here)\b", L) and \
+                re.fullmatch(r"\s*(resume|résumé|cv|resume ?/ ?cv|résumé ?/ ?cv)\s*\*?\s*", f.get("section", "") or "", re.I):
+            return _resume_upload(p, note="upload box under the “Resume” heading")
         if _has(r"cover", L):
             return Answer("block", "Required cover letter upload") if req else Answer("skip", "cover letter optional")
         # unlabeled required upload on an application ("From Device", "Upload", "Browse", "Attach") -> résumé
