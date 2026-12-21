@@ -103,7 +103,7 @@ try:
     check()
     ok(False, "unseeded + busy should raise")
 except Blocked as e:
-    ok("--login" in str(e) and "busy" in str(e), "unseeded + busy -> explains --login / waits for run end")
+    ok(mail_check.RELOGIN_CMD in str(e) and "busy" in str(e), "unseeded + busy -> explains re-login / waits for run end")
 ok(opened == [], "busy shared profile was not touched")
 ok(mail_check.last_check()["status"] == "failed", "failed check is recorded")
 
@@ -140,9 +140,57 @@ try:
     check()
     ok(False, "expired + busy should raise")
 except Blocked as e:
-    ok("--login" in str(e), "expired mail session while app run is busy -> asks for --login, no retry loop")
+    ok(mail_check.RELOGIN_CMD in str(e), "expired mail session while app run is busy -> asks for re-login, no retry loop")
 ok(not mail_check.mail_profile_ready(), "expired session clears the signed-in marker")
 mail_check._set_ready(True)
+
+# ---- application browser idle, but ITS Google session no longer opens Gmail: say so (not "busy") and how to re-login
+mail_check._set_ready(False)
+hold_main_profile(None)
+mail_check._gmail_signed_in = lambda ctx: asyncio.sleep(0, result=False)
+opened.clear()
+try:
+    check()
+    ok(False, "signed-out shared profile should raise")
+except Blocked as e:
+    ok(str(e) == mail_check.MAIL_SIGNED_OUT, "idle but signed out -> “Gmail sign-in has expired”")
+    ok("busy" not in str(e) and mail_check.RELOGIN_CMD in str(e), "…not blamed on a busy browser; names the re-login command")
+ok(opened == ["main", "mail"], "tried the copy once, never synced")
+ok(not mail_check.mail_profile_ready(), "mail profile stays marked not signed in")
+ok(mail_check.last_check()["note"] == mail_check.MAIL_SIGNED_OUT, "full message recorded for the dashboard")
+mail_check._gmail_signed_in = fake_signed_in
+_cookies = FakeCtx.cookies
+async def no_google(self, *_):
+    return [{"name": "jr", "domain": "jobright.ai", "value": "y"}]
+FakeCtx.cookies = no_google
+try:
+    check()
+    ok(False, "no Google sign-in should raise")
+except Blocked as e:
+    ok(str(e) == mail_check.MAIL_SIGNED_OUT, "application profile without any Google sign-in -> re-login message")
+FakeCtx.cookies = _cookies
+mail_check._set_ready(True)
+
+# ---- dashboard: the full error (never clipped) and the Re-login Gmail hint; tabs unaffected
+from fastapi.testclient import TestClient
+from markupsafe import escape
+import dashboard
+client = TestClient(dashboard.app)
+html = client.get("/partials/mail-status").text
+ok(str(escape(mail_check.MAIL_SIGNED_OUT)) in html, "dashboard shows the whole error text")
+ok("Re-login Gmail:" in html and "<code>./run.sh mail-login</code>" in html, "dashboard shows the Re-login Gmail hint")
+with db.connect() as c:
+    c.execute("INSERT INTO mail_checks (trigger, started_at, finished_at, status, note) VALUES ('cli', ?, ?, 'failed', ?)",
+              (db.now(), db.now(), "TimeoutError: Page.goto: Timeout 30000ms exceeded while opening " + "x" * 120))
+html = client.get("/partials/mail-status").text
+ok("x" * 120 in html, "a long non-sign-in error is shown in full too")
+ok("Re-login Gmail:" not in html, "…without the re-login hint")
+with db.connect() as c:
+    c.execute("INSERT INTO mail_checks (trigger, started_at, finished_at, status, note, emails, changed) "
+              "VALUES ('cli', ?, ?, 'ok', 'last 3 days', 4, 0)", (db.now(), db.now()))
+html = client.get("/partials/mail-status").text
+ok("Last email check" in html and "Re-login Gmail:" not in html, "successful check: no error, no hint")
+ok(all(client.get(f"/partials/tab/{t}").status_code == 200 for t in ("needs", "applied")), "Needs Me / Applied tabs still load")
 
 # ---- one check at a time: a second request is refused immediately, or waits when asked to
 holder = subprocess.Popen([sys.executable, "-c",

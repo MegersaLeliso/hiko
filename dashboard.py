@@ -489,7 +489,10 @@ def mail_status_ctx() -> dict:
     last = mail_check.last_check()
     ok = mail_check.last_success()
     running = mail_check.check_running()
+    note = (last or {}).get("note") or ""
+    relogin = bool(last) and last.get("status") == "failed" and bool(mail_check.SIGNIN_PROBLEM_RX.search(note))
     return {"running": running, "last": last, "ok": ok, "ready": mail_check.mail_profile_ready(),
+            "relogin": relogin, "relogin_cmd": mail_check.RELOGIN_CMD,
             "last_when": db.to_local(last["finished_at"] or last["started_at"]) if last else "",
             "ok_when": db.to_local(ok["finished_at"]) if ok else ""}
 

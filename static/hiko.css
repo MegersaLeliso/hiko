@@ -257,3 +257,9 @@ summary:focus-visible, .seg button:focus-visible, .btn-ghost:focus-visible { out
 /* Applied tab: direct link to the interview / assessment email */
 .email-link { display: inline-block; margin-top: .3rem; font-size: .75rem; font-weight: 500; color: #1d4ed8; text-decoration: none; }
 .email-link:hover { text-decoration: underline; }
+
+/* Email-check failure: the full error (never clipped) and the Gmail re-login hint */
+#mail-status .mail-error { display: block; margin-top: .2rem; font-size: .75rem; color: #92400e; white-space: normal;
+                           overflow-wrap: anywhere; max-width: 60rem; }
+#mail-status .mail-relogin { display: block; margin-top: .2rem; font-size: .75rem; color: #1e3a8a; max-width: 60rem; }
+#mail-status .mail-relogin code { background: #eef2ff; padding: 0 .3rem; border-radius: 3px; }

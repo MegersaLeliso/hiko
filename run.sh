@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Usage: ./run.sh [run|live] | dashboard | login | scout | dry-run | test     (no argument = live run)
+# Usage: ./run.sh [run|live] | dashboard | login | mail-login | scout | dry-run | test     (no argument = live run)
 set -euo pipefail
 cd "$(dirname "$0")"
 PY=.venv/bin/python
 case "${1:-run}" in
   dashboard) $PY dashboard.py ;;
   login)     $PY browser.py --login ;;
+  mail-login) $PY email_tracker.py --login ;;   # re-sign the email-check profile in to Gmail (visible window)
   scout)     $PY scraper.py ;;
   dry-run)   $PY pipeline.py --dry-run ;;
   run|live)  $PY pipeline.py --live ;;

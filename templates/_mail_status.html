@@ -7,8 +7,11 @@
   {% if not last %}No email check yet
   {% elif last.status == 'ok' %}Last email check {{ last_when }} · {{ last.emails or 0 }} read, {{ last.changed or 0 }} change{{ '' if last.changed == 1 else 's' }}
     {% if last.changed and request.query_params.get('was_running') %} · <a href="/" class="underline">reload to see them</a>{% endif %}
-  {% else %}<span class="text-amber-600" title="{{ last.note or '' }}">Last email check {{ last_when }} {{ last.status }}{% if last.note %}: {{ last.note[:90] }}{% endif %}</span>
+  {% else %}<span class="text-amber-600">Last email check {{ last_when }} {{ last.status }}</span>
     {% if ok_when %} · last successful {{ ok_when }}{% endif %}
+    {% if last.note %}<span class="mail-error">{{ last.note }}</span>{% endif %}
+    {% if relogin %}<span class="mail-relogin"><b>Re-login Gmail:</b> run <code>{{ relogin_cmd }}</code> in Terminal
+      (a Chrome window opens on the email-check profile only; sign in to Gmail, then close it), then click Sync email.</span>{% endif %}
   {% endif %}
 </span>
 {% endif %}

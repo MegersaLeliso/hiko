@@ -9,7 +9,8 @@ disturbing anything else.
     Signing the mail profile in (once):
       * automatic: the first check that finds the shared profile idle copies ONLY its Google cookies into the mail
         profile (in memory, never written to logs or git), and the end of every application run does the same if needed
-      * manual:    python email_tracker.py --login   (visible Chrome on the mail profile; sign in to Gmail, close it)
+      * manual:    ./run.sh mail-login  (= python email_tracker.py --login: visible Chrome on the mail profile only;
+                   sign in to Gmail, close it. Needed when the application browser's own Google sign-in has expired)
 
 Only one email check runs at a time (file lock data/mail_check.lock): a second on-demand request is told a check is
 already running; the digest waits for it briefly. Every check is recorded in table mail_checks (trigger, start/finish,
@@ -18,6 +19,7 @@ result, counts — no email content), which the dashboard and `python email_trac
 import asyncio
 import fcntl
 import os
+import re
 import subprocess
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -33,8 +35,18 @@ READY_MARKER = ".hiko_mail_ready"           # inside MAIL_PROFILE_DIR once Gmail
 # processes that use the SHARED application profile (email checks are deliberately not on this list)
 MAIN_PROFILE_PROCS = r"(pipeline|applier|scraper|filter|digest)\.py"
 GOOGLE_COOKIE_DOMAINS = ("google.com",)     # accounts.google.com, mail.google.com, .google.com
+RELOGIN_CMD = "./run.sh mail-login"
 MAIL_LOGIN_NEEDED = ("the email-check browser profile is not signed in to Gmail and the application browser is busy — "
-                     "it signs itself in when the current run ends, or run: .venv/bin/python email_tracker.py --login")
+                     f"it signs itself in when the current run ends, or Re-login Gmail now: {RELOGIN_CMD}")
+# the application browser is idle but its own Google session no longer opens Gmail: nothing valid to copy
+MAIL_SIGNED_OUT = ("Gmail sign-in has expired: the application browser's Google session no longer opens Gmail, so the "
+                   "email-check profile can't copy it (an expired school SSO sign-in does this). "
+                   f"Re-login Gmail: {RELOGIN_CMD} (a Chrome window opens on the email-check profile only; sign in, "
+                   "then close it)")
+
+# a failed check whose note is about the Gmail sign-in (new and older wordings): the dashboard shows the re-login hint
+SIGNIN_PROBLEM_RX = re.compile(r"not signed in to gmail|sign-?in has expired|signed out|session (has )?expired|"
+                              r"--login|mail-login", re.I)
 
 MAIL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS mail_checks (         -- one row per email/status check (no email content stored)
@@ -92,7 +104,7 @@ def _finish_row(rid: int, status: str, stats: dict | None = None, note: str = ""
     stats = stats or {}
     with db.connect() as c:
         c.execute("UPDATE mail_checks SET finished_at=?, status=?, emails=?, changed=?, note=? WHERE id=?",
-                  (db.now(), status, stats.get("emails"), stats.get("changed"), note[:240], rid))
+                  (db.now(), status, stats.get("emails"), stats.get("changed"), note[:1000], rid))  # errors only, never email content
 
 
 def recent_checks(n: int = 5) -> list[dict]:
@@ -207,20 +219,22 @@ async def _gmail_signed_in(ctx) -> bool:
         await tab.close()
 
 
-async def seed_from_main(pw, log=print) -> bool:
+async def seed(pw, log=print) -> str:
     """Copy only the Google sign-in cookies from the idle shared profile into the mail profile, then confirm Gmail
-    opens there. Cookies stay in memory; nothing is logged. Returns False if the shared profile is busy."""
+    opens there. Cookies stay in memory; nothing is logged.
+    Returns "ok", "busy" (shared profile in use), "no-google" (it has no Google sign-in) or "signed-out" (its Google
+    session no longer opens Gmail)."""
     from browser import open_context
     if not main_profile_free():
-        return False
+        return "busy"
     main = await open_context(pw, headless=True)
     try:
         cookies = [c for c in await main.cookies() if c.get("domain", "").lstrip(".").endswith(GOOGLE_COOKIE_DOMAINS)]
     finally:
         await main.close()
     if not cookies:
-        log("[mail] the application profile has no Google sign-in to copy (run ./run.sh login)")
-        return False
+        log(f"[mail] the application profile has no Google sign-in to copy (Re-login Gmail: {RELOGIN_CMD})")
+        return "no-google"
     mail = await open_context(pw, headless=True, profile_dir=MAIL_PROFILE_DIR)
     try:
         await mail.add_cookies(cookies)
@@ -229,17 +243,28 @@ async def seed_from_main(pw, log=print) -> bool:
         await mail.close()
     _set_ready(ok)
     log("[mail] email-check profile signed in from the application profile" if ok else
-        "[mail] copied Google sign-in did not open Gmail in the email-check profile (run email_tracker.py --login)")
-    return ok
+        f"[mail] copied Google sign-in did not open Gmail in the email-check profile (Re-login Gmail: {RELOGIN_CMD})")
+    return "ok" if ok else "signed-out"
+
+
+async def seed_from_main(pw, log=print) -> bool:
+    return await seed(pw, log) == "ok"
+
+
+def _login_needed(reason: str) -> Blocked:
+    return Blocked(MAIL_LOGIN_NEEDED if reason == "busy" else MAIL_SIGNED_OUT)
 
 
 # ---------------------------------------------------------------- the check
 async def _sync_in_mail_profile(pw, days: int, dry: bool, log) -> dict:
     import email_tracker
     from browser import open_context
+    reason = "busy"
     for attempt in range(2):
-        if not mail_profile_ready() and not await seed_from_main(pw, log):
-            raise Blocked(MAIL_LOGIN_NEEDED)
+        if not mail_profile_ready():
+            reason = await seed(pw, log)
+            if reason != "ok":
+                raise _login_needed(reason)
         ctx = await open_context(pw, headless=True, profile_dir=MAIL_PROFILE_DIR)
         try:
             return await email_tracker.sync(ctx, days=days, dry=dry, log=log)
@@ -250,7 +275,7 @@ async def _sync_in_mail_profile(pw, days: int, dry: bool, log) -> dict:
             log("[mail] email-check profile was signed out — refreshing its sign-in")
         finally:
             await ctx.close()
-    raise Blocked(MAIL_LOGIN_NEEDED)
+    raise _login_needed(reason)
 
 
 async def run_check(trigger: str, days: int | None = None, dry: bool = False, log=print, wait: float = 0, pw=None) -> dict:
@@ -269,7 +294,7 @@ async def run_check(trigger: str, days: int | None = None, dry: bool = False, lo
                 async with async_playwright() as p:
                     st = await _sync_in_mail_profile(p, days, dry, log)
         except BaseException as e:
-            _finish_row(rid, "failed", note=str(e) if isinstance(e, Blocked) else f"{type(e).__name__}: {str(e)[:160]}")
+            _finish_row(rid, "failed", note=str(e) if isinstance(e, Blocked) else f"{type(e).__name__}: {str(e)[:800]}")
             raise
         _finish_row(rid, "ok", st, f"last {days} days" + (" (dry run, nothing saved)" if dry else ""))
         return st
