@@ -205,6 +205,9 @@ overlaps another bot process.
 * Headless by default (`APPLY_HEADLESS`), with no visible windows (`VISIBLE_PASS = False`).
 * CAPTCHAs are never solved.
 * Portal passwords live in the macOS Keychain.
+* The Gemini key for the AI helper is read from `GEMINI_API_KEY`, else the Keychain
+  (`security add-generic-password -U -s hiko-gemini-api-key -a hiko -w`). The dashboard runs under launchd, which
+  never reads `~/.zshrc`, so it and the runs it starts need the Keychain entry.
 * Only one process uses the browser profile at a time.
 
 **Supported sites:** Greenhouse, Lever, Ashby; Workday, iCIMS, UKG, Oracle Recruiting Cloud, SuccessFactors and
@@ -230,7 +233,7 @@ applies everywhere on top of that. Never committed:
 | `logs/`, screenshots | run logs and form screenshots |
 | `.env*`, `credentials*.json`, `token*.json`, `cookies*.json`, `*.pem`, `*.key` | secrets |
 
-Portal and SMTP passwords are stored in the macOS Keychain, never in files. Before pushing, `git status` should
+Portal and SMTP passwords and the Gemini API key are stored in the macOS Keychain, never in files. Before pushing, `git status` should
 list only source files.
 
 ## Getting started

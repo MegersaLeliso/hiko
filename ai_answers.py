@@ -72,7 +72,12 @@ SENSITIVE_RX = re.compile(
     r"relative|family|related to|know anyone|signature|sign here|initials|attest|certify|captcha|human verification|"
     r"\d+\s*[+\-x*×]\s*\d+|password|social security|\bssn\b|licen[cs]e|arbitration|non-?compete|agreement|"
     r"notice period|unpaid|school credit|\bbot\b|nuclear|denied access|\bi authori[sz]e\b|consent|known by any other name|"
-    r"changed your name|outstanding offers|interviewing|side business|financial interest", re.I)
+    r"changed your name|outstanding offers|interviewing|side business|financial interest|"
+    # legal / compliance: federal debarment, suspension, exclusion or sanctions (Salesforce, government contractors)
+    r"debar|suspended|declared ineligible|ineligible for (the )?award|exclu\w* from (federal|government)|federal agency|"
+    r"government contract|sanction|"
+    # your own preferences about future roles / talent pools: only you decide
+    r"future (positions|roles|jobs|openings|opportunit)|talent (community|pool|network)|other (positions|roles|openings)", re.I)
 ESSAY_RX = re.compile(
     r"tell us|describe|explain|\bwhy\b|what (interests|excites|motivates|inspires|makes you|draws you)|most (proud|"
     r"impressive|exciting|interested)|proud of|hardest|challenge|\d+\s*[-–]\s*\d+ sentences|\bsentences?\b|\bwords?\b|"
@@ -268,10 +273,20 @@ def _gemini_post(url: str, headers: dict, body: dict) -> tuple[int, dict]:
     return r.status_code, data
 
 
-def _call_gemini(label: str, kind: str, options: list, facts: dict) -> dict:
+def gemini_api_key() -> str:
+    """GEMINI_API_KEY from the environment (terminal runs), else the macOS Keychain (the launchd dashboard and the runs
+    it starts never read ~/.zshrc). Never logged or cached on disk."""
     key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if key:
+        return key
+    import secrets_store
+    return (secrets_store.gemini_api_key() or "").strip()
+
+
+def _call_gemini(label: str, kind: str, options: list, facts: dict) -> dict:
+    key = gemini_api_key()
     if not key:
-        raise GeminiError(None, "GEMINI_API_KEY is not set")
+        raise GeminiError(None, "GEMINI_API_KEY is not set (not in the environment or the macOS Keychain)")
     body = {
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": [{"role": "user", "parts": [{"text": _user_payload(label, kind, options, facts)}]}],
@@ -322,7 +337,7 @@ def _call_anthropic(label: str, kind: str, options: list, facts: dict) -> dict:
 def _describe_error(e: Exception) -> str:
     if isinstance(e, GeminiError):
         if e.status is None:
-            return "GEMINI_API_KEY is not set"
+            return "GEMINI_API_KEY is not set (environment or Keychain; see secrets_store.py)"
         if e.status in (401, 403):
             return f"Gemini API key rejected ({e.status})"
         if e.status == 429:
