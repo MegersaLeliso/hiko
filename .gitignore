@@ -3,6 +3,7 @@
 # templates, tests, docs and the placeholder profile.
 # ---------------------------------------------------------------------------
 /*
+!/.github/
 !/.gitignore
 !/README.md
 !/requirements.txt

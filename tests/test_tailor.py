@@ -1,5 +1,5 @@
 """Tailoring edge cases: never invent skills, OR-lists, hard requirements, determinism, truth check.
-Uses data/profile.example-style fixture data, never the real candidate file."""
+Uses data/candidate.example.json, never the real candidate file."""
 import copy
 import sys
 from pathlib import Path
@@ -9,7 +9,8 @@ import json  # noqa: E402
 import tailor  # noqa: E402
 from resume_render import truth_check, build_html, BAD_CHARS_RX  # noqa: E402
 
-CAND = json.loads((Path(__file__).resolve().parents[1] / "data" / "candidate.example.json").read_text())
+CAND_PATH = Path(__file__).resolve().parents[1] / "data" / "candidate.example.json"
+CAND = json.loads(CAND_PATH.read_text())
 
 
 def job(jd, title="Software Engineering Intern"):
@@ -83,9 +84,9 @@ def main():
         ok &= check("skill without evidence is rejected", True)
     # determinism ACROSS processes (Python randomizes str hashes per process, so set order differs between runs)
     import subprocess as _sp, os as _os
-    _code = ("import sys; sys.path.insert(0, %r); import tailor; c = tailor.load_candidate(); "
+    _code = ("import sys; from pathlib import Path; sys.path.insert(0, %r); import tailor; c = tailor.load_candidate(Path(%r)); "
              "j = {'id': 1, 'company': 'X', 'title': 'Software Engineer Intern', 'jd_text': %r}; "
-             "p = tailor.plan_for(j, c); print(p.matched_skills, p.skills_by_category, [x[\"id\"] for x in p.projects])") % (str(Path(__file__).resolve().parents[1]),
+             "p = tailor.plan_for(j, c); print(p.matched_skills, p.skills_by_category, [x[\"id\"] for x in p.projects])") % (str(Path(__file__).resolve().parents[1]), str(CAND_PATH),
              "Requirements: Python, Java, JavaScript, Git, REST APIs, HTML, CSS. Build web apps and automation. " * 4)
     _outs = {_sp.run([sys.executable, "-c", _code], capture_output=True, text=True,
                      env={**_os.environ, "PYTHONHASHSEED": str(seed)}).stdout for seed in (1, 2, 3, 4)}
