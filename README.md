@@ -103,8 +103,8 @@ marked approved.
 **Building the plan (`tailor.py`)** is deterministic: it selects and reorders, and never writes new text.
 1. Splits the description into required / preferred / other sections, then matches canonical skills and role tags (backend, data, ML, IT, …).
 2. Orders skills by relevance, breaking ties by their order in `candidate.json`. This never depends on hash or set order, so the same job always produces the same résumé, and a test checks this across separate processes.
-3. Orders projects and entries with a stable sort: by relevance, ties in `candidate.json` order.
-4. Uses only approved bullets. Planned courses are labeled "(planned)", and visa details are never printed.
+3. Orders projects and entries with a stable sort: by relevance, ties in `candidate.json` order. Sections listed in the optional `"fixed_order"` (e.g. `["projects", "leadership"]`) always keep their `candidate.json` order.
+4. Uses only approved bullets. Planned courses go on their own line labeled with their term (e.g. "Spring 2027 Coursework"), and visa details are never printed.
 5. Escalates to Needs Me instead of tailoring when there's no usable description, a hard requirement isn't met (years of experience, "must have" a missing skill), or required skills are missing with none of the candidate's named.
 
 **Rendering (`resume_render.py`):**

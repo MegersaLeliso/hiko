@@ -107,7 +107,7 @@ def build_html(plan: tailor.Plan, cand: dict, level: int = 0) -> str:
             if plan.coursework_current:
                 lines.append(_li("Relevant Coursework: " + ", ".join(plan.coursework_current)))
             if plan.coursework_planned:
-                lines.append(_li(f"Planned Coursework ({plan.planned_term}): " + ", ".join(plan.coursework_planned)))
+                lines.append(_li(f"{plan.planned_term} Coursework: " + ", ".join(plan.coursework_planned)))
             return h + "".join(lines)
         if key == "skills":
             rows = [f"<div><b>{_e(cat)}:</b> {_e(', '.join(v))}</div>" for cat, v in plan.skills_by_category.items() if v]
@@ -273,7 +273,7 @@ def build_docx(plan: tailor.Plan, cand: dict, path: Path) -> None:
             if plan.coursework_current:
                 bullet("Relevant Coursework: " + ", ".join(plan.coursework_current))
             if plan.coursework_planned:
-                bullet(f"Planned Coursework ({plan.planned_term}): " + ", ".join(plan.coursework_planned))
+                bullet(f"{plan.planned_term} Coursework: " + ", ".join(plan.coursework_planned))
         elif key == "skills":
             for cat, v in plan.skills_by_category.items():
                 if v:
