@@ -54,6 +54,7 @@
     "authorized_to_work_in_us": true,
     "requires_sponsorship_now_or_future": false,
     "cpt_eligible": false,
+    "prior_cpt_opt_used": null,
     "sponsorship_explanation": "REPLACE_ME",
     "citizenship_country": "REPLACE_ME",
     "citizenship_export_control_answer": "REPLACE_ME",

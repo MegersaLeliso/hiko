@@ -20,9 +20,10 @@ Hiko is built around an early-career student's real constraints:
   ("junior or senior standing", "rising seniors", "class of 2027") and keeps roles open to freshmen, underclassmen
   or all years. Freshman-targeted programs rank higher. Today's rules are tuned for a freshman profile.
 * **Domestic or international.** The profile records citizenship and work authorization. For an `F-1` student it
-  answers CPT/OPT questions from the profile, and the filter rejects listings that require citizenship or
-  clearance or say they do not accept CPT/OPT/F-1. A visa or work-authorization question without an approved
-  answer always goes to Needs Me.
+  answers "have you used CPT/OPT before?" only from `prior_cpt_opt_used` in the profile, and the filter rejects listings that require citizenship or
+  clearance or say they do not accept CPT/OPT/F-1. Right-to-work, permanent-authorization and
+  sponsorship questions always go to Needs Me, and no option claiming permanent or unrestricted authorization is
+  ever picked.
 * **Answer provenance.** Every form answer comes from the profile, a rule the student approved, or a small set of
   guarded low-risk predictions, and the applier logs where each answer came from. The résumé tailor only
   selects and reorders approved bullets; it never writes new text.
@@ -163,7 +164,8 @@ question. Save the answer as an approved rule, then press **Retry**.
 
 **Goes to Needs Me (never guessed):**
 * Unanswered questions.
-* Visa / work-authorization questions without an approved answer.
+* Right-to-work, permanent-authorization, sponsorship and OPT-extension questions (unless the profile says U.S. citizen / permanent resident), even if a saved draft already filled them in.
+* Weekly hours and earliest start date, unless the job is clearly a U.S. summer internship.
 * CAPTCHAs and unknown sign-in pages.
 * Required fields that won't stay filled.
 * Unknown dialogs at Submit.

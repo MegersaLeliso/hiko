@@ -682,7 +682,8 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
     plan, blockers = [], []
     for f in fields:
         ans = resolve(f, profile)
-        if ans.action == "block" and f.get("value") and f["kind"] in ("text", "textarea", "combobox"):
+        if ans.action == "block" and f.get("value") and f["kind"] in ("text", "textarea", "combobox") and \
+                not ans.extra.get("guard"):      # a saved draft / prefilled work-authorization answer is never accepted
             log.append(f"keep  [{f['kind']}] {f['label'][:70]} = {f['value'][:40]} (already filled; no rule)")
             continue
         if ans.action == "block":
@@ -764,7 +765,10 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
         for f in new:
             done.add(f["label"])
             if f.get("value") and f["kind"] in ("text", "textarea", "combobox"):
-                if resolve(f, profile).action == "clear":      # optional phone number prefilled by the portal
+                pre = resolve(f, profile)
+                if pre.extra.get("guard"):
+                    raise Blocked(pre.value)
+                if pre.action == "clear":      # optional phone number prefilled by the portal
                     log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await fill_field(page, f, Answer('clear'))} (optional phone)")
                     continue
                 if _addr_mismatch(f["label"], f["value"], profile):
