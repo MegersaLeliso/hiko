@@ -16,16 +16,20 @@ from dataclasses import dataclass, field, asdict
 from config import CANDIDATE_PATH, TAILOR_MIN_SCORE
 
 # ------------------------------------------------------------------ skill taxonomy
+# React the library: not React Native (a separate skill) and not the verb ("react to", "react quickly")
+REACT_RX = r"\breact(\.?js)?\b(?![ -]native\b)(?! (to|quickly)\b)"
 # canonical skill name (as written in candidate.json) -> regex that finds it in a job description
 SKILL_RX: dict[str, str] = {
     "Java": r"\bjava\b(?!\s*script)",
     "JavaScript": r"\bjavascript\b|\bjs\b|\becmascript\b",
+    "TypeScript": r"\btypescript\b|\bts\b(?!\s*(/\s*sci|(security )?clearance))",      # not a TS/SCI clearance
     "Python": r"\bpython\b",
     "HTML": r"\bhtml5?\b",
     "CSS": r"\bcss3?\b",
     "Node.js": r"\bnode(\.?js)?\b",
     "Express.js": r"\bexpress(\.?js)?\b",
     "EJS": r"\bejs\b",
+    "React": REACT_RX,
     "FastAPI": r"\bfast\s?api\b",
     "Playwright": r"\bplaywright\b",
     "SQLite": r"\bsqlite\b",
@@ -40,14 +44,14 @@ SKILL_RX: dict[str, str] = {
                                           r"\bhelp ?desk\b|\b(technical|desktop|end[- ]user|it) support\b|"
                                           r"\bhardware (and|&|/) software\b|\bnetwork (support|troubleshooting|administration)\b",
 }
-# skills the candidate does NOT have: detected only to report gaps (never added to a résumé)
+# skills to report as gaps when the candidate does not have them (one listed in candidate.json is never a gap)
 GAP_RX: dict[str, str] = {
     "C++": r"\bc\+\+|\bcpp\b", "C#": r"\bc#|\.net\b", "C": r"\bc\b(?![+#])(?=\s*(,|/|and|or|\)|programming))",
     "Go": r"\bgolang\b|\bgo\b(?= (programming|language|,))", "Rust": r"\brust\b", "Kotlin": r"\bkotlin\b",
     "Swift": r"\bswift\b", "TypeScript": r"\btypescript\b|\bts\b", "Ruby": r"\bruby\b", "PHP": r"\bphp\b",
     "Scala": r"\bscala\b", "MATLAB": r"\bmatlab\b", "R": r"\br\b(?= (programming|language|,|studio))",
     "SQL": r"\bsql\b(?!ite)|\bpostgres\w*|\bmysql\b", "NoSQL": r"\bnosql\b|\bmongo\w*",
-    "React": r"\breact(\.?js)?\b", "Angular": r"\bangular\b", "Vue": r"\bvue(\.?js)?\b", "Django": r"\bdjango\b",
+    "React": REACT_RX, "React Native": r"\breact[ -]native\b", "Angular": r"\bangular\b", "Vue": r"\bvue(\.?js)?\b", "Django": r"\bdjango\b",
     "Flask": r"\bflask\b", "Spring": r"\bspring( boot)?\b", "AWS": r"\baws\b|amazon web services", "Azure": r"\bazure\b",
     "GCP": r"\bgcp\b|google cloud", "Docker": r"\bdocker\b", "Kubernetes": r"\bkubernetes\b|\bk8s\b",
     "Linux": r"\blinux\b|\bunix\b", "Machine Learning": r"\bmachine learning\b|\bml\b", "PyTorch": r"\bpytorch\b",
@@ -174,7 +178,7 @@ def find_gaps(req: str, pref: str, have: set[str]) -> tuple[list[str], list[str]
         miss = []
         for s in _sentences(text):
             gaps = [g for g, rx in GAP_RX.items() if re.search(rx, s, re.I)]
-            gaps = [g for g in gaps if not GAP_COVERED_BY.get(g, set()) & have]
+            gaps = [g for g in gaps if g not in have and not GAP_COVERED_BY.get(g, set()) & have]
             if gaps and not any(re.search(SKILL_RX[h], s, re.I) for h in have):
                 miss += [g for g in gaps if g not in miss]
         return miss

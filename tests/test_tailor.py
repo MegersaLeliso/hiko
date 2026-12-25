@@ -38,6 +38,22 @@ def main():
     ok &= check("no escalation for a normal posting", p.escalate == "")
     ok &= check("matched only real skills", set(p.matched_skills) <= {s["name"] for s in CAND["skills"]})
 
+    # React / TypeScript: a gap only for a candidate who doesn't list them
+    web = copy.deepcopy(CAND)
+    ev = [CAND["projects"][0]["id"]]
+    web["skills"] += [{"name": "React", "category": "Frameworks & Libraries", "evidence": ev},
+                      {"name": "TypeScript", "category": "Programming Languages", "evidence": ev}]
+    tailor.validate_candidate(web)
+    need = job(BASE + "Must have React experience.\nMust have TypeScript experience.")
+    p, q = tailor.plan_for(need, CAND), tailor.plan_for(need, web)
+    ok &= check("React/TypeScript required but not listed still escalates", {"React", "TypeScript"} <= set(p.missing_required) and p.escalate != "")
+    ok &= check("listed React/TypeScript are matched, not missing",
+                {"React", "TypeScript"} <= set(q.matched_skills) and not q.missing_required and q.escalate == "")
+    p = tailor.plan_for(job(BASE + "Must have React Native experience."), web)
+    ok &= check("React does not cover React Native", p.missing_required == ["React Native"] and p.escalate.startswith("Hard requirement"))
+    p = tailor.plan_for(job(BASE + "Ability to react quickly and react to change. Active TS/SCI clearance."), web)
+    ok &= check("the verb 'react' and TS/SCI are not skills", not {"React", "TypeScript"} & set(p.matched_skills))
+
     p = tailor.plan_for(job(BASE + "Must have strong C++ and Rust skills.\nWe value teamwork and skills."), CAND)
     ok &= check("missing required C++ detected", "C++" in p.missing_required)
     ok &= check("hard 'must have' gap escalates", p.escalate.startswith("Hard requirement"))
