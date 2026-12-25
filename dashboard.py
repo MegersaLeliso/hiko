@@ -34,7 +34,10 @@ app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
 # ---------------- presentation-only helpers (read-only; no behavior or data changes)
 BLOCKER_KINDS = [   # triage groups; first match wins (the ORDER of this list is the matching precedence)
     # visa / work-auth first so it is never hidden inside "questions" or "AI helper"
-    ("visa", "Visa / Auth", re.compile(r"visa|sponsor|\bOPT\b|work authori|citizenship|U\.?S\. person", re.I)),
+    ("visa", "Visa / Auth", re.compile(
+        r"visa|sponsor|(?-i:\bOPT\b)(?![- ]?(out\b|in\b(?! the)))|\bCPT\b|(optional|curricular) practical training|"      # OPT, not "opt out"
+        r"work[- ]authori|citizenship|U\.?S\. person|export[- ]control|export administration|"
+        r"(authori[sz]ed|eligible|entitled|permitted|allowed) to (legally )?work|(legally|lawfully) work|right to (live and )?work", re.I)),
     # a submit that may or may not have gone through: never blindly retried (see NO_RERUN)
     ("unconfirmed", "Submit unconfirmed", re.compile(r"no confirmation after submit|not confirmed|do not (blindly )?resubmit", re.I)),
     ("closed", "Closed posting", re.compile(r"posting (appears )?closed|no longer (accepting|available)|"

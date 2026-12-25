@@ -76,6 +76,106 @@ WHY_INTERESTED = (
 )
 
 
+# ---------------------------------------------------------------- work authorization: always the student's own answer
+# (user 2026-12-25) Unless the profile says U.S. citizen / permanent resident, right-to-work and sponsorship questions go
+# to Needs Me before any other rule, saved answer or prediction can say "Yes".
+_PERMANENT = r"permanent(ly)?\b(?! (resident|residen|address))|unrestricted|indefinite|\bany (u\.?s\.? )?employer|(\bno|without( any)?) restriction"
+_AUTH_WORD = r"authori[sz]|eligib|entitled|permitted|\blegal|right to work"
+_RIGHT_TO_WORK = (
+    r"(authori[sz]ed|eligible|eligibility|entitled|permitted|allowed|legally able|legal (right|authority|ability)) to (legally |lawfully )?"
+    r"(live and )?(work|be employed)\b|right to (live and )?work\b|(legally|lawfully) (live and )?work\b|"
+    r"(authori[sz]ed|eligible|entitled|permitted) for employment|legally (authori[sz]ed|eligible|entitled|permitted)|"
+    r"\b(work|employment) (authori[sz]ation|permit)|authori[sz]ation (to work|for employment)|"
+    r"(authori[sz]ed|eligib\w+|entitled|permitted)\b[^?]{0,80}\b(to work|employment) in (the )?(u\.?s|united states|country)|"
+    r"\bable to work in (the )?(u\.?s\b|united states|country)")
+_SPONSORSHIP = (
+    r"sponsor[^?]*(visa|immigra|work|employ|require|need|status|authori|h-?1b)|(visa|immigra|work|employ|require|need|status|authori|h-?1b|"
+    r"type of|kind of)[^?]*sponsor|^\W*sponsorship\W*$|file a petition|employment.{0,3}based immigration|immigration (petition|support)|"
+    r"\bh-?1b\b|(require|need)\w*[^?]{0,60}\bvisa\b|employer support[^?]{0,60}(authori|visa)")
+_PRIOR_CPT_OPT = (r"(have you|did you|\bever\b|previous(ly)?|\bprior\b|in the past)[^?]{0,60}\b(cpt|opt|curricular practical training|"
+                  r"optional practical training)\b(?![- ]?(out\b|in\b(?! the)))")      # not "opt in / opt out"
+
+_OPT_EXTENSION = (r"\b(opt|practical training)\b[^?]{0,80}\bextension|\bextension\b[^?]{0,60}\b(stem opt|opt|practical training)\b(?![- ]?out)|"
+                  r"24[- ]month[^?]{0,40}\bextension")
+
+
+def claims_unrestricted_work_auth(option: str) -> bool:
+    """An answer option that asserts permanent / unrestricted work authorization ("Yes, authorized to work in the US on a
+    permanent basis for any employer with no restrictions"). Never picked automatically, whatever the question says."""
+    o = option or ""
+    if _has(r"^\W*(no|none)\b|\bnot (currently |legally |yet )?(authori|eligib|permitted|entitled|able)", o):
+        return False
+    claim = _PERMANENT + r"|without[^.]{0,30}sponsor"
+    return _has(_AUTH_WORD, o) and _has(claim, o)
+
+
+def _work_auth_guard(f, p, label, L, choice):
+    """Answer for a work-authorization question (a block, or the confirmed "no prior CPT/OPT"), or None if it isn't one."""
+    wa = p.get("work_authorization") or {}
+    if wa.get("is_us_citizen_or_pr"):
+        return None
+    if _has(_PRIOR_CPT_OPT, L) and wa.get("prior_cpt_opt_used") is False and \
+            not _has(r"sponsor|authori[sz]ed to work|permanent|\b(will|would|require|need|plan|intend|how (many|long)|when|if (yes|so)|explain|describe|list)\b", L):
+        note = "never used CPT/OPT (confirmed in profile)"
+        return Answer("choice", NO, note=note, extra={"override_prefill": True}) if choice else \
+            Answer("text", "No", note=note, extra={"override_prefill": True})
+    if _has(_PERMANENT, L) and _has(_AUTH_WORD, L) and _has(r"\bwork|employ", L):
+        what = "Permanent / unrestricted work-authorization question"
+    elif _has(_SPONSORSHIP, L) and not _has(r"how did you (hear|learn|find)", L):
+        what = "Visa sponsorship question"
+    elif _has(_OPT_EXTENSION, L):
+        what = "OPT-extension (work-authorization) question"
+    elif _has(_RIGHT_TO_WORK, L):
+        what = "Work-authorization question"
+    else:
+        return None
+    opts = f" (options: {', '.join(f['options'][:8])})" if f.get("options") else ""
+    return Answer("block", f"{what} — needs your answer: “{label}”{opts}", extra={"guard": True})
+
+
+# ---------------------------------------------------------------- weekly hours / earliest start: U.S. summer internships only
+_START = (r"availab\w* to start|when (can|could|would) you (start|begin)|\bearliest\b[^?]{0,40}\b(start|begin)|"
+          r"(available|desired|preferred|anticipated|internship|target|ideal|expected) (internship )?start\b|start availability|availability (date|to start)")
+_HOURS = r"\bhours?\b[^?]{0,60}\bweek|\bfull[- ]time hours"
+_HOW_MANY_HOURS = r"(how many|number of|what|maximum|total) [^?]{0,30}hours\b"
+_NOT_THIS_SCHEDULE = r"semester|school|academic|\bfall\b|\bspring\b|\bwinter\b|graduat|degree|class(es)?\b|current(ly)? (work|job|employ)|previous|coursework|credit|study"
+_US_STATE_NAMES = (r"alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|indiana|iowa|"
+                   r"kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|"
+                   r"new (hampshire|jersey|mexico|york)|north (carolina|dakota)|ohio|oklahoma|oregon|pennsylvania|rhode island|"
+                   r"south (carolina|dakota)|tennessee|texas|utah|vermont|virginia|washington|wisconsin|wyoming")
+
+
+def us_summer_internship(p: dict) -> bool:
+    """True only when the job is clearly a U.S. internship that isn't for another season; anything unclear is False."""
+    from filter import NON_US, OFF_SEASON_TITLE, SUMMER, US_LOC, US_STATES
+    j = p.get("_job") or {}
+    title, loc = j.get("title") or "", j.get("location") or ""
+    where = re.sub(r"new mexico", "", f"{loc} {title}", flags=re.I)
+    if NON_US.search(where) or _has(NON_US_OPT, where):
+        return False
+    codes = "|".join(s for s in US_STATES if s not in ("IN", "DE"))         # ", IN" / ", DE" can also be India / Germany
+    in_us = US_LOC.search(loc) or _has(rf"\b({_US_STATE_NAMES})\b|\bnyc\b|san francisco|^sf$", loc) or re.search(rf",\s*({codes})\b", loc)
+    summer = SUMMER.search(title) or not (OFF_SEASON_TITLE.search(title) or _has(r"\bco-?op\b", title))
+    return bool(in_us and summer and _has(r"\bintern(ship)?s?\b", title))
+
+
+def _schedule_guard(f, p, label, L, req, choice):
+    """Weekly hours and earliest start: the approved values for U.S. summer internships, Needs Me for everything else."""
+    hours = _has(_HOURS, L) and not _has(_NOT_THIS_SCHEDULE, L)
+    start = _has(_START, L) and not _has(_NOT_THIS_SCHEDULE, L)
+    if not (hours or start):
+        return None
+    if not us_summer_internship(p):
+        return Answer("block", f"Start date / weekly hours for a role not confirmed as a U.S. summer internship: “{label}”",
+                      extra={"guard": True}) if req else Answer("skip", "schedule question, not a confirmed U.S. summer internship")
+    n = (p.get("availability") or {}).get("hours_per_week")
+    if hours and n and _has(_HOW_MANY_HOURS, L):       # yes/no wordings are left to the usual rules
+        note = "approved weekly hours (U.S. summer internship)"
+        return Answer("choice", [rf"^\s*{n}\b", rf"^(?!.*\b(less|under|fewer|below)\b).*\b{n}\b", r"^\s*full[- ]time"], query=str(n), note=note) \
+            if choice else Answer("text", str(n), note=note)
+    return None
+
+
 # ---------------------------------------------------------------- common HR questions + short generated answers
 NON_US_OPT = (r"london|toronto|canada|\bu\.?k\.?\b|united kingdom|england|india|bangalore|bengaluru|hyderabad|pune|dublin|"
               r"ireland|berlin|munich|germany|paris|france|tokyo|japan|singapore|sydney|melbourne|australia|mexico|brazil|"
@@ -614,6 +714,11 @@ def resolve(f: dict, p: dict) -> Answer:
             return _resume_upload(p, note="unlabeled required upload treated as résumé")
         return optional_skip()
 
+    # ---------------- never auto-answered / tightly limited questions, before every other rule and saved answer
+    hit = _work_auth_guard(f, p, label, L, choice) or _schedule_guard(f, p, label, L, req, choice)
+    if hit is not None:
+        return hit
+
     # ---------------- common HR questions + short generated answers (see common_rules)
     hit = common_rules(f, p, label, L, kind, req, choice)
     if hit is not None:
@@ -627,7 +732,7 @@ def resolve(f: dict, p: dict) -> Answer:
                  r"project (that )?you(['’]re| are) (most )?proud|proudest project|tell us about a project|describe a (personal |recent |past )?project", L) and \
             not _has(r"android|ios|swift|kotlin|mobile|game|unity|unreal|hardware|robot|embedded|machine learning|\bml\b|model|challeng|impact|why|learn", L):
         return Answer("text", p["standard_answers"]["proud_project"], note="approved proud_project answer")
-    if av and _has(r"availab\w* to start|when (can|could|would) you (start|begin)|earliest (possible |available )?start|"
+    if av and _has(r"availab\w* to start|when (can|could|would) you (start|begin)|\bearliest\b[^?]{0,40}\b(start|begin)|"
                    r"(available|desired|preferred|anticipated|internship) start|start availability|availability (date|to start)", L):
         if f.get("inputType") == "date":
             return Answer("text", av["start_date_iso"])
@@ -743,7 +848,8 @@ def resolve(f: dict, p: dict) -> Answer:
     f1 = [o for o in (f.get("options") or []) if re.search(r"\bf-?1\b|student visa", o, re.I)]
     if choice and f1 and _has(r"sponsor|authori[sz]|visa|eligib", L) and p["work_authorization"].get("visa_status", "").lower().startswith("f-1"):
         return Answer("choice", [rf"^\s*{re.escape(f1[0].strip())}\s*$"], note="profile visa status: picked the F-1/student-visa option")
-    if choice and _has(r"(require|need)\w* (an? )?(academic )?(opt|cpt)\b|\b(opt|cpt) or (cpt|opt|similar)", L) and wa.get("cpt_eligible"):
+    if choice and _has(r"(require|need)\w* (an? )?(academic )?(opt|cpt)\b|\b(opt|cpt) or (cpt|opt|similar)", L) and wa.get("cpt_eligible") and \
+            not _has(_PRIOR_CPT_OPT, L):             # needing CPT is not having used it
         return Answer("choice", YES, note="profile: will use CPT")
     if choice and _has(r"non-?compet|non-?solicit|restrictive covenant|agreement\(?s?\)?[^?]{0,60}restrict|"
                        r"bound by (any|a) (contract|agreement)[^?]{0,80}restrict", L):
@@ -1136,6 +1242,12 @@ _PLACEHOLDER_OPT = re.compile(r"^\s*(no selection|-+\s*select\s*-+|please (updat
 
 
 def pick_option(options: list[str], prefs: list[str]) -> str | None:
+    """First option matching the preferences; None (-> Needs Me) if it would claim permanent / unrestricted work authorization."""
+    o = _first_match(options, prefs)
+    return None if o is not None and claims_unrestricted_work_auth(o) else o
+
+
+def _first_match(options: list[str], prefs: list[str]) -> str | None:
     options = [o for o in options if not _PLACEHOLDER_OPT.match(o or "")]    # "No Selection" is not "No"
     for rx in prefs:
         for o in options:
