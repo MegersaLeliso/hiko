@@ -242,9 +242,11 @@ def plan_for(job: dict, cand: dict | None = None) -> Plan:
         if "Hardware & Network Troubleshooting" in cc and "Hardware & Network Troubleshooting" not in matched:
             cc.remove("Hardware & Network Troubleshooting")
 
-    def pick(block: list[dict], key: str) -> list[dict]:
+    fixed = set(cand.get("fixed_order") or [])           # sections kept in candidate.json order for every posting
+
+    def pick(section: str) -> list[dict]:
         out = []
-        for x in _rank(block, w):
+        for x in (cand[section] if section in fixed else _rank(cand[section], w)):
             bullets = [b for b in _rank([b for b in x["bullets"] if b.get("approved")], w)]
             if not bullets:
                 continue
@@ -252,7 +254,7 @@ def plan_for(job: dict, cand: dict | None = None) -> Plan:
                        {"bullets": [b["text"] for b in bullets]})
         return out
 
-    projects, experience, leadership = pick(cand["projects"], "name"), pick(cand["experience"], "org"), pick(cand["leadership"], "org")
+    projects, experience, leadership = pick("projects"), pick("experience"), pick("leadership")
 
     course_w = lambda c: -sum(w.get(t, 0) for t in c.get("tags", []))
     cw = cand["education"]["coursework"]

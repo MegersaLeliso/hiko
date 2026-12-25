@@ -82,6 +82,17 @@ def main():
     ok &= check("unapproved bullets never selected", not any(b in unapproved for x in a.projects for b in x["bullets"]))
     ok &= check("planned courses kept separate", all(c["status"] == "planned" for c in CAND["education"]["coursework"]
                                                      if c["name"] in a.coursework_planned))
+    page = build_html(a, CAND)
+    ok &= check("planned courses are labeled with their term", f"{a.planned_term} Coursework: " in page and "Planned Coursework" not in page)
+
+    two = copy.deepcopy(CAND)
+    two["projects"].append(copy.deepcopy(two["projects"][0]) | {"id": "second", "tech": ["Playwright"], "tags": ["automation"] * 3})
+    two["projects"][0] |= {"tech": [], "tags": []}
+    first, auto = two["projects"][0]["id"], job(BASE + "Playwright automation.", "Automation Intern")
+    ids = lambda c: [x["id"] for x in tailor.plan_for(auto, c).projects]
+    ok &= check("projects are ranked by relevance by default", ids(two) == ["second", first])
+    ok &= check("fixed_order keeps candidate.json order", ids(two | {"fixed_order": ["projects"]}) == [first, "second"])
+
     ok &= check("HTML has no hidden characters", not BAD_CHARS_RX.search(build_html(a, CAND)))
 
     from resume_render import _trim_once
