@@ -22,7 +22,9 @@ ex = exclusions.excluded_reason
 for company, url in (("TikTok", None), ("TikTok USDS Joint Venture", None), ("tiktok inc.", ""), ("Unknown", "https://lifeattiktok.com/search/1"),
                      ("", "https://careers.tiktokusds.com/x"), (None, "https://careers.tiktok.com/x")):
     ok(ex(company, url) == "Excluded company: TikTok (your choice)", f"excluded: {company!r} {url or ''}")
-for company, url in (("ByteDance", "https://jobs.bytedance.com/en/position/1"), ("Acme", "https://acme.com/jobs/tiktok-shop-integrations"), (None, None)):
+for company, url in (("ByteDance", None), ("Bytedance Ltd.", ""), ("Unknown", "https://jobs.bytedance.com/en/position/1"), (None, "https://joinbytedance.com/search/1")):
+    ok(ex(company, url) == "Excluded company: ByteDance (your choice)", f"excluded: {company!r} {url or ''}")
+for company, url in (("Byte Dance Studio", "https://dance.example/bytedance-partners"), ("Acme", "https://acme.com/jobs/tiktok-shop-integrations"), (None, None)):
     ok(ex(company, url) is None, f"not excluded: {company!r} {url or ''}")
 
 db.init_db()

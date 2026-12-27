@@ -96,7 +96,7 @@ WIZARD_MAX_STEPS = 14        # max form pages to step through per application
 LIVE_APPROVED_DEFAULT = {"greenhouse", "lever", "ashby"}
 APPROVED_SITES_PATH = DATA_DIR / "approved_sites.json"
 # Companies never applied to: name -> regex for the company name (whole words) and for the host of a job link
-EXCLUDED_COMPANIES = {"TikTok": r"tiktok(?:usds)?|lifeattiktok"}
+EXCLUDED_COMPANIES = {"TikTok": r"tiktok(?:usds)?|lifeattiktok", "ByteDance": r"bytedance|joinbytedance"}
 SKIP_SITES = {"linkedin": "LinkedIn Easy Apply is not automated (your choice) — apply on LinkedIn manually"}
 CAPTCHA_ASSIST_SECONDS = 60  # visible CAPTCHA -> alert + wait this long for YOU to solve it in the browser, else NEEDS_YOU
 APPLY_HEADLESS = True        # fill forms in headless Chrome; jobs that need you go to ONE visible window at the end
