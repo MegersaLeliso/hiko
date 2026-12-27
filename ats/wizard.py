@@ -19,7 +19,7 @@ from ats.google_sso import SSO_DOWN_KEY, find_google_button, google_sign_in, idp
 from config import WIZARD_MAX_STEPS
 
 SINGLE_PAGE_ATS = re.compile(r"greenhouse\.io|jobs\.lever\.co|ashbyhq\.com")
-NEXT_RX = re.compile(r"^\s*(next|continue|save (and|&) continue|save and next|proceed|next step|continue to (the )?next step|"
+NEXT_RX = re.compile(r"^\s*(next|continue|save (and|&) continue|save and next|proceed|next step|(continue|go) to (the )?next step|"
                      r"review( application)?|create (my |an )?account|register|sign ?up|save( profile| and proceed)?|"
                      r"continue (to|with) application|start)\s*(›|>|→)?\s*$", re.I)
 APPLICATION_FIELD_RX = re.compile(r"\b(first|last|full|legal|given|family) ?name\b|^name$|e-?mail|phone|resume|résumé|\bcv\b|"
@@ -29,7 +29,9 @@ SUBMIT_RX = re.compile(r"^\s*(submit( (my |your )?application)?|send( my)? appli
 KEEP_SESSION_RX = re.compile(r"^\s*(continue working|stay (signed|logged) in|keep (me )?(signed|logged) in|extend (my )?session|continue session)\s*$", re.I)
 START_RX = re.compile(r"^\s*(apply\b.{0,70}|i'?m interested|start (your |my )?application|begin application|apply manually)\s*$", re.I)
 CLOSED_RX = re.compile(r"no longer (accepting|available|open)|position (has been )?(filled|closed)|job (is )?(closed|expired|not found)|"
-                       r"this (job|posting|requisition) (is|has been) (closed|removed)|page (you are looking for )?(can.?t|cannot|could not) be found",
+                       r"this (job|posting|requisition) (is|has been) (closed|removed)|page (you are looking for )?(can.?t|cannot|could not) be found|"
+                       r"(page|job|posting|position) you.{0,3}re? (are )?looking for (doesn.?t|does not|no longer) exists?|"      # Workday
+                       r"opportunity is (currently not|not currently|not|no longer) available",                                               # UKG
                        re.I)
 MFA_RX = re.compile(r"multi-?factor|two-?factor|2-?step verification|verification method|authenticator app|"
                     r"one-time (access )?(pass)?code|security verify app", re.I)

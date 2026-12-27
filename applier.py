@@ -572,6 +572,25 @@ MAYBE_SUBMITTED_RX = re.compile(db.SUBMITTED_RX.pattern + r"|CAPTCHA after Submi
                                 r"Submit already went through|dialog opened at Submit", re.I)
 
 
+# "Re-run all" on the dashboard leaves these Needs Me jobs alone (first match wins; the label is shown in the summary)
+RERUN_SKIP = [
+    ("possibly submitted", re.compile(MAYBE_SUBMITTED_RX.pattern + r"|resubmit|not confirmed", re.I)),
+    ("closed", re.compile(r"posting (appears )?closed|opportunity is (currently )?not available", re.I)),
+    ("locked account", re.compile(r"account (is |has been )?locked|too many (failed |verification |sign-?in )?attempts", re.I)),
+    ("CAPTCHA", re.compile(r"captcha|bot-check|not a robot", re.I)),
+    ("LinkedIn", re.compile(r"^LinkedIn\b", re.I)),
+    ("not eligible", re.compile(r"^not eligible", re.I)),
+]
+
+
+def rerun_skip(blocker: str | None, run_log: str | None = "") -> str | None:
+    """Why a bulk re-run must not touch this job, or None. The run log is checked too, but only for signs of a submit:
+    its other lines describe steps that may have been passed."""
+    if MAYBE_SUBMITTED_RX.search(run_log or ""):
+        return RERUN_SKIP[0][0]
+    return next((why for why, rx in RERUN_SKIP if rx.search(blocker or "")), None)
+
+
 def requeue_needs_me(pattern: str, apply: bool = False, to: str = "ELIGIBLE") -> list[dict]:
     """Needs Me jobs whose blocker matches `pattern` (regex) -> back to ELIGIBLE (retry the form) or RESOLVED (re-read the
     job description through the filter first) so the next run retries them.

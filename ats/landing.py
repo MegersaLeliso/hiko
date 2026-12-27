@@ -8,6 +8,8 @@ import asyncio
 import re
 from urllib.parse import urljoin, urlsplit
 
+from playwright.async_api import TimeoutError as PWTimeout
+
 COOKIE_CONTAINERS = ("#onetrust-banner-sdk, #onetrust-consent-sdk, #truste-consent-track, #CybotCookiebotDialog, "
                      "[id*='cookie' i], [class*='cookie' i], [id*='consent' i], [class*='consent' i], [aria-label*='cookie' i]")
 COOKIE_ACCEPT_RX = re.compile(r"^\s*(accept( all)?( cookies)?|allow all( cookies)?|i accept|accept & close|agree|i agree|"
@@ -35,6 +37,46 @@ FORM_READY_JS = """() => {
   const frame = document.querySelector('#icims_content_iframe, iframe[src*="job_app"], iframe[src*="application"]');
   return fields.length >= 1 || !!frame;
 }"""
+
+
+# full-page layers that are neither a cookie container above nor part of the form; each has a button that only closes it
+OVERLAY_CLOSERS = [
+    ("cookie banner", "#usercentrics-root button[data-testid='uc-deny-all-button']"),       # Siemens (open shadow root)
+    ("cookie banner", "#truste-consent-required:visible, #truste-consent-close:visible"),   # SAP (TrustArc)
+    ("cookie banner", "[id^='footer_tc_privacy_button']:visible:text-matches('only (the )?necessary|reject|refuse|decline', 'i')"),  # 3DS
+    ("site tour", "[class*='assistant-guide'] button[aria-label='Close guide']"),            # TikTok "Your AI assistant" pop-up
+]
+
+
+async def dismiss_overlays(target, log: list) -> bool:
+    closed = False
+    for what, sel in OVERLAY_CLOSERS:
+        btn = target.locator(sel)
+        try:
+            if await btn.count() and await btn.first.is_visible():
+                await btn.first.click(timeout=3_000)
+                await target.wait_for_timeout(600)
+                log.append(f"nav   closed a {what} covering the page")
+                closed = True
+        except Exception:
+            continue
+    return closed
+
+
+async def click_uncovered(target, btn, log: list):
+    """Click; if another layer keeps catching the click, close known overlays, leave the focused field (its hint bubble
+    can cover the button) and try once more. A click that was caught never reached the button, so this can't double-send."""
+    try:
+        await btn.click(timeout=8_000)
+        return
+    except PWTimeout as e:
+        if "intercepts pointer events" not in str(e):
+            raise
+    if not await dismiss_overlays(target, log):
+        await target.evaluate("() => { const a = document.activeElement; if (a && a.blur) a.blur(); }")
+        await target.wait_for_timeout(600)
+        log.append("nav   left the current field: its pop-up covered the button")
+    await btn.click(timeout=8_000)
 
 
 async def dismiss_cookies(page, log: list) -> bool:

@@ -74,7 +74,7 @@ ok(all(n > 0 for *_, n in kc), "empty groups get no chip")
 # ---- unconfirmed submits are never bulk re-queued
 for r, want in CASES.items():
     if want == "unconfirmed":
-        ok(dashboard.NO_RERUN.search(r) is not None, f"Re-run all skips {r[:40]!r}")
+        ok(dashboard.rerun_skip(r) is not None, f"Re-run all skips {r[:40]!r}")
 
 # ---- rendered Needs Me tab
 db.init_db()

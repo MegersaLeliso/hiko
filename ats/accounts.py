@@ -4,7 +4,9 @@ Uses the one shared portal password from the macOS Keychain (secrets_store.py). 
 Email-verification screens -> the code / link is read from Gmail by ats/email_verify.py (wizard loop).
 """
 import re
+from urllib.parse import urlsplit
 
+from ats import landing
 from ats.core import Blocked
 from secrets_store import portal_password
 
@@ -116,6 +118,19 @@ async def _fill_names(target):
                 await box.fill(val)
                 break
 
+SIGNIN_FAILED: set[str] = set()      # sites whose sign-in failed 3 times in this run (one applier process)
+
+
+async def _page_error(target) -> str:
+    """The error the page shows after a failed sign-in, if it marks one up."""
+    try:
+        for t in await target.locator("[role=alert]:visible, [class*='error' i]:visible, [class*='toast' i]:visible").all_inner_texts():
+            if t.strip():
+                return re.sub(r"\s+", " ", t).strip()[:120]
+    except Exception:
+        pass
+    return ""
+
 
 async def password_auth(target, email: str, state: dict, log: list) -> bool:
     """Handle a visible password form. Returns True if it acted (caller re-evaluates the page)."""
@@ -129,9 +144,16 @@ async def password_auth(target, email: str, state: dict, log: list) -> bool:
     if VERIFY_RX.search(body) and n == 0:
         raise Blocked(f"Portal sent a verification email to {email} — click the link, then re-run this job")
     tries = state.setdefault("auth_tries", 0)
+    site = (urlsplit(getattr(target, "url", "") or "").hostname or "").lower()
     if tries >= 3:
+        if site:
+            SIGNIN_FAILED.add(site)
+        said = m.group(0) if (m := BAD_LOGIN_RX.search(body)) else await _page_error(target)
         raise Blocked("Could not sign in / create a portal account after 3 tries — apply manually"
-                      + (f" (page says: “{m.group(0)}”)" if (m := BAD_LOGIN_RX.search(body)) else ""))
+                      + (f" (page says: “{said}”)" if said else ""))
+    if site in SIGNIN_FAILED:
+        raise Blocked(f"Sign-in to {site} already failed 3 times in this run — not tried again, so the account doesn't get "
+                      "locked. Check that you have an account there with Hiko's portal password, then re-run")
     state["auth_tries"] = tries + 1
     pw = need_password(email)
 
@@ -180,12 +202,12 @@ async def password_auth(target, email: str, state: dict, log: list) -> bool:
         btn = target.locator("input[type=submit]:visible, button[type=submit]:visible")
     if not await btn.count():
         raise Blocked("Found a password form but no sign-in button — apply manually")
-    from urllib.parse import urlsplit
     where = urlsplit(getattr(target, "url", "") or "").path[:40]
     log.append(f"auth  {'registering' if n > 1 else 'signing in'} with {email} (password from Keychain; {n} password box(es), {where})")
     from ats import email_verify
     email_verify.mark_requested(getattr(target, "page", target).context)
-    await btn.first.click()
+    await landing.dismiss_overlays(target, log)
+    await landing.click_uncovered(target, btn.first, log)
     await target.wait_for_timeout(3500)
     after = (await target.inner_text("body"))[:5000]
     if VERIFY_RX.search(after):

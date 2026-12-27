@@ -162,6 +162,9 @@ résumé "⋯" menu on the dashboard.
 If none of these gives a required field a safe answer, the job stops and goes to Needs Me with the exact
 question. Save the answer as an approved rule, then press **Retry**.
 
+**↻ Re-run all** leaves alone jobs that are closed, possibly submitted, behind a CAPTCHA, on a locked account, on
+LinkedIn or not eligible, and says how many of each it skipped.
+
 **Goes to Needs Me (never guessed):**
 * Unanswered questions.
 * Right-to-work, permanent-authorization, sponsorship and OPT-extension questions (unless the profile says U.S. citizen / permanent resident), even if a saved draft already filled them in.

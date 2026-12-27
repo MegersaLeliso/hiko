@@ -21,7 +21,7 @@ from markupsafe import Markup, escape
 
 import db
 import mail_check
-from applier import approve_site, approved_sites
+from applier import approve_site, approved_sites, rerun_skip
 from ats.wizard import site_key
 from config import (DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT,
                     SCREENSHOT_DIR, SOURCE_LABELS)
@@ -38,7 +38,7 @@ BLOCKER_KINDS = [   # triage groups; first match wins (the ORDER of this list is
         r"visa|sponsor|(?-i:\bOPT\b)(?![- ]?(out\b|in\b(?! the)))|\bCPT\b|(optional|curricular) practical training|"      # OPT, not "opt out"
         r"work[- ]authori|citizenship|U\.?S\. person|export[- ]control|export administration|"
         r"(authori[sz]ed|eligible|entitled|permitted|allowed) to (legally )?work|(legally|lawfully) work|right to (live and )?work", re.I)),
-    # a submit that may or may not have gone through: never blindly retried (see NO_RERUN)
+    # a submit that may or may not have gone through: never blindly retried (see applier.RERUN_SKIP)
     ("unconfirmed", "Submit unconfirmed", re.compile(r"no confirmation after submit|not confirmed|do not (blindly )?resubmit", re.I)),
     ("closed", "Closed posting", re.compile(r"posting (appears )?closed|no longer (accepting|available)|"
                                            r"opportunity is currently not available|position (has been )?filled", re.I)),
@@ -136,7 +136,6 @@ def momentum() -> dict:
             "tabs": {"needs": st.get("NEEDS_YOU", 0), "applied": st.get("APPLIED", 0) + st.get("MANUALLY_APPLIED", 0)}}
 MODE_FILE = DATA_DIR / "dashboard_mode.json"
 # Needs Me rows that "Re-run Applier" must never touch: possible duplicate submissions, LinkedIn, ineligible
-NO_RERUN = re.compile(r"no confirmation|resubmit|linkedin|^not eligible", re.I)
 LOG_FILE = LOG_DIR / "pipeline.log"
 _proc: subprocess.Popen | None = None
 
@@ -644,16 +643,24 @@ def rerun_needs():
     if running():
         return HTMLResponse('<span class="text-amber-600">Another run is already using the browser — wait for it to finish.</span>')
     with db.connect() as c:
-        rows = c.execute("SELECT id, blocker_reason FROM jobs WHERE status='NEEDS_YOU'").fetchall()
-    ids = [r[0] for r in rows if not NO_RERUN.search(r[1] or "")]
+        rows = c.execute("SELECT id, blocker_reason, run_log FROM jobs WHERE status='NEEDS_YOU'").fetchall()
+    ids, kept = [], {}
+    for r in rows:
+        why = rerun_skip(r["blocker_reason"], r["run_log"])
+        if why:
+            kept[why] = kept.get(why, 0) + 1
+        else:
+            ids.append(r["id"])
+    if not ids:
+        return HTMLResponse('<span class="text-amber-600">Nothing to re-run: every Needs Me job is closed, possibly submitted, '
+                            'locked, behind a CAPTCHA, on LinkedIn or not eligible.</span>')
     # rows stay in Needs Me (with their reasons) until the applier actually re-processes them
     mode = get_mode()
     _start([str(ROOT / "applier.py"), "--live" if mode == "live" else "--dry-run", "--ids", ",".join(map(str, ids))],
            capture_stdout=True)
-    skipped = len(rows) - len(ids)
+    skipped = ", ".join(f"{n} {why}" for why, n in kept.items())
     return HTMLResponse(f'<span class="text-emerald-600">Re-running {len(ids)} job(s) in {"LIVE" if mode == "live" else "dry-run"} mode'
-                        f'{f" ({skipped} kept: unconfirmed submits / LinkedIn / not eligible)" if skipped else ""} — runs headless, '
-                        'a window opens only for CAPTCHAs.</span>')
+                        f'{f" (left alone: {skipped})" if skipped else ""} — runs headless.</span>')
 
 
 @app.post("/run", response_class=HTMLResponse)

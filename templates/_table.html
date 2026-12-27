@@ -13,7 +13,7 @@
   <div class="flex items-center gap-2">
     <span id="rerun-msg" class="text-sm"></span>
     <button hx-post="/needs/rerun" hx-target="#rerun-msg"
-            hx-confirm="Re-queue every Needs Me job (except unconfirmed submits, LinkedIn and not-eligible ones) and run the applier now?"
+            hx-confirm="Run the applier again on Needs Me jobs now? Closed, possibly submitted, locked-account, CAPTCHA, LinkedIn and not-eligible jobs are left alone."
             class="btn btn-sm">↻ Re-run all</button>
   </div>
 </div>
