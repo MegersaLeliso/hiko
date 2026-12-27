@@ -49,7 +49,8 @@ LINK_COLOR = "#1155CC"           # classic document link blue (same in PDF and D
 FONT = "Times New Roman"          # macOS system font: identical in Chrome and Word (Calibri is Word-private -> Chrome falls back)
 # density levels tried in order until the page fits; content is trimmed only after the densest level still overflows
 LEVELS = [  # (body pt, line-height, page margin in, section gap px)
-    (10.5, 1.22, 0.55, 8), (10.25, 1.2, 0.5, 7), (10.0, 1.18, 0.5, 6), (10.0, 1.14, 0.45, 5), (9.8, 1.12, 0.42, 4)]
+    (10.5, 1.22, 0.55, 8), (10.25, 1.2, 0.5, 7), (10.0, 1.16, 0.45, 9),      # wide section gaps
+    (10.0, 1.18, 0.5, 6), (10.0, 1.14, 0.45, 5), (9.8, 1.12, 0.42, 4)]
 
 
 def css(level: int = 0) -> str:
@@ -68,6 +69,7 @@ h2 {{ font-size: {pt * 1.12:.1f}pt; font-weight: bold; border-bottom: 0.8px soli
 .entry {{ margin-top: {max(gap - 3, 2)}px; }}
 .org {{ font-weight: bold; }}
 .sub {{ font-style: italic; }}
+.url {{ font-weight: normal; }}
 .b {{ padding-left: 1.5em; text-indent: -0.85em; }}
 .skills div {{ margin: 0.5px 0; }}
 a {{ color: {LINK_COLOR}; text-decoration: none; }}
@@ -78,8 +80,9 @@ def _e(s: str) -> str:
     return html.escape(s or "", quote=True)
 
 
-def _short(url: str) -> str:
-    return re.sub(r"^https?://(www\.)?", "", url or "").rstrip("/")
+def _a(url: str) -> str:
+    """The full URL as plain text (readers can copy-paste it), also clickable."""
+    return f'<a href="{_e(url)}">{_e(url)}</a>'
 
 
 def _li(text: str) -> str:
@@ -92,9 +95,10 @@ def build_html(plan: tailor.Plan, cand: dict, level: int = 0) -> str:
     if c.get("show_phone") and c.get("phone"):
         contact.append(c["phone"])
     contact.append(c["email"])
-    contact += [f'<a href="{_e(l["url"])}">{_e(l["label"])}</a>' for l in c.get("links", [])]   # short clickable labels
     parts = [f"<h1>{_e(c['name'])}</h1>",
-             '<div class="contact">' + " | ".join(x if x.startswith("<a") else _e(x) for x in contact) + "</div>"]
+             '<div class="contact">' + " | ".join(_e(x) for x in contact) + "</div>"]
+    if c.get("links"):
+        parts.append('<div class="contact">' + " | ".join(_a(l["url"]) for l in c["links"]) + "</div>")
 
     def section(key: str) -> str:
         h = f"<h2>{HEADINGS[key]}</h2>"
@@ -106,7 +110,7 @@ def build_html(plan: tailor.Plan, cand: dict, level: int = 0) -> str:
                 lines.append(_li(ed["sat"]))
             if plan.coursework_current:
                 lines.append(_li("Relevant Coursework: " + ", ".join(plan.coursework_current)))
-            if plan.coursework_planned:
+            if plan.coursework_planned and ed.get("show_planned_coursework", True):
                 lines.append(_li(f"{plan.planned_term} Coursework: " + ", ".join(plan.coursework_planned)))
             return h + "".join(lines)
         if key == "skills":
@@ -120,8 +124,7 @@ def build_html(plan: tailor.Plan, cand: dict, level: int = 0) -> str:
         out = [h]
         for x in items:
             if key == "projects":
-                # the title itself is the link (no raw URL / separator printed next to it)
-                name = f'<a href="{_e(x["url"])}">{_e(x["name"])}</a>' if x.get("url") else _e(x["name"])
+                name = _e(x["name"]) + (f' <span class="url">| {_a(x["url"])}</span>' if x.get("url") else "")
                 out.append(f'<div class="entry"><div class="row"><span class="l org">{name}</span><span class="r">{_e(x.get("dates"))}</span></div>')
             else:
                 out.append(f'<div class="entry"><div class="row"><span class="l org">{_e(x["org"])}</span><span class="r">{_e(x.get("location"))}</span></div>'
@@ -255,11 +258,13 @@ def build_docx(plan: tailor.Plan, cand: dict, path: Path) -> None:
 
     para(c["name"], bold=True, center=True, size=17)
     p = para(" | ".join([c["location"]] + ([c["phone"]] if c.get("show_phone") else []) + [c["email"]]), center=True, size=9.5, space=4)
-    for l in c.get("links", []):
-        p.add_run(" | ")
-        _docx_link(p, l["label"], l["url"], size_pt=9.5)
-    for r in p.runs:
-        r.font.size = Pt(9.5)
+    if c.get("links"):
+        p.paragraph_format.space_after = Pt(0)
+        p = para(center=True, space=4)
+        for i, l in enumerate(c["links"]):
+            if i:
+                p.add_run(" | ").font.size = Pt(9.5)
+            _docx_link(p, l["url"], l["url"], size_pt=9.5)
     for key in plan.section_order:
         items = None if key in ("education", "skills") else getattr(plan, key)
         if items == []:
@@ -272,7 +277,7 @@ def build_docx(plan: tailor.Plan, cand: dict, path: Path) -> None:
                 bullet(ed["sat"])
             if plan.coursework_current:
                 bullet("Relevant Coursework: " + ", ".join(plan.coursework_current))
-            if plan.coursework_planned:
+            if plan.coursework_planned and ed.get("show_planned_coursework", True):
                 bullet(f"{plan.planned_term} Coursework: " + ", ".join(plan.coursework_planned))
         elif key == "skills":
             for cat, v in plan.skills_by_category.items():
@@ -288,10 +293,10 @@ def build_docx(plan: tailor.Plan, cand: dict, path: Path) -> None:
             for x in items:
                 if key == "projects":
                     p = para()
+                    p.add_run(x["name"]).bold = True
                     if x.get("url"):
-                        _docx_link(p, x["name"], x["url"], bold=True)
-                    else:
-                        p.add_run(x["name"]).bold = True
+                        p.add_run(" | ")
+                        _docx_link(p, x["url"], x["url"])
                     if x.get("dates"):
                         p.add_run(f" — {x['dates']}")
                 else:
@@ -433,15 +438,15 @@ async def render(plan: tailor.Plan, cand: dict, job_id: int | str, page=None, do
             probs.append(f"{name}: {len(lost)} bullet(s) without a “•” marker, e.g. “{lost[0][:40]}”")
         if re.search(r"^\s*[\uf0b7\u25cf\u25aa\u2023\u2043\uf0a7]", t, re.M):
             probs.append(f"{name}: non-standard bullet glyph in text layer")
-    # header on ONE line: the email and every link label share a line (pdftotext -layout keeps lines)
-    if t2:
-        line = next((l for l in t2.splitlines() if cand["contact"]["email"] in l), "")
-        if not all(l["label"] in line for l in cand["contact"].get("links", [])):
-            probs.append("contact header wraps onto a second line")
-        if any(_short(l["url"]).lower() in t2.lower() for l in cand["contact"].get("links", [])):
-            probs.append("raw link URL printed in the header")
-    if any(_short(x["url"]).lower() in _norm(t1) for x in plan.projects if x.get("url")):
-        probs.append("raw project URL printed next to a project title")
+    # every URL is printed in full and unbroken, so it survives copy-paste; the header URLs share one line
+    urls = [l["url"] for l in cand["contact"].get("links", [])] + [x["url"] for x in plan.projects if x.get("url")]
+    for name, t in (("pypdf", t1), ("pdftotext", t2), ("pdfminer", t3)):
+        broken = [u for u in urls if t and u not in t]
+        if broken:
+            probs.append(f"{name}: URL not printed in full on one line: {', '.join(broken)}")
+    if t2 and cand["contact"].get("links"):
+        if not any(all(l["url"] in line for l in cand["contact"]["links"]) for line in t2.splitlines()):
+            probs.append("header URLs wrap onto a second line")
     fonts = _pdf_fonts(pdf)
     if fonts and any("timesnewroman" not in f.lower().replace(" ", "") for f in fonts):
         probs.append(f"unexpected/fallback font embedded: {', '.join(fonts)}")
@@ -452,7 +457,7 @@ async def render(plan: tailor.Plan, cand: dict, job_id: int | str, page=None, do
         raise RenderError("PDF verification failed: " + "; ".join(probs[:4]))
     pt = LEVELS[used["level"]][0]
     checks.append(f"font {FONT} {pt}pt (layout level {used['level']}); fonts embedded: {', '.join(sorted(set(fonts)))}")
-    checks.append(f"PDF text OK (name, email, headings, every skill/bullet/date; • bullets; no hidden chars or backslashes); {len(want_links)} project + {len(head_links)} header links clickable; checked with pypdf, pdftotext, pdfminer")
+    checks.append(f"PDF text OK (name, email, headings, every skill/bullet/date; • bullets; no hidden chars or backslashes); {len(want_links)} project + {len(head_links)} header links printed in full and clickable; checked with pypdf, pdftotext, pdfminer")
 
     dpath = None
     if docx:

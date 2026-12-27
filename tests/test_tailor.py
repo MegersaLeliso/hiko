@@ -84,6 +84,13 @@ def main():
                                                      if c["name"] in a.coursework_planned))
     page = build_html(a, CAND)
     ok &= check("planned courses are labeled with their term", f"{a.planned_term} Coursework: " in page and "Planned Coursework" not in page)
+    hide = copy.deepcopy(CAND)
+    hide["education"]["show_planned_coursework"] = False
+    hidden = build_html(a, hide)
+    ok &= check("show_planned_coursework=false drops the planned line, keeps current courses",
+                f"{a.planned_term} Coursework: " not in hidden and a.coursework_planned[0] not in hidden and "Relevant Coursework: " in hidden)
+    urls = [l["url"] for l in CAND["contact"]["links"]] + [x["url"] for x in a.projects if x.get("url")]
+    ok &= check("header and project URLs are printed in full", urls and all(f">{u}</a>" in page for u in urls))
 
     two = copy.deepcopy(CAND)
     two["projects"].append(copy.deepcopy(two["projects"][0]) | {"id": "second", "tech": ["Playwright"], "tags": ["automation"] * 3})

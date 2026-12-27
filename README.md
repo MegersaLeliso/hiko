@@ -105,20 +105,20 @@ marked approved.
 1. Splits the description into required / preferred / other sections, then matches canonical skills and role tags (backend, data, ML, IT, …).
 2. Orders skills by relevance, breaking ties by their order in `candidate.json`. This never depends on hash or set order, so the same job always produces the same résumé, and a test checks this across separate processes.
 3. Orders projects and entries with a stable sort: by relevance, ties in `candidate.json` order. Sections listed in the optional `"fixed_order"` (e.g. `["projects", "leadership"]`) always keep their `candidate.json` order.
-4. Uses only approved bullets. Planned courses go on their own line labeled with their term (e.g. "Spring 2027 Coursework"), and visa details are never printed.
+4. Uses only approved bullets. Planned courses go on their own line labeled with their term (e.g. "Spring 2027 Coursework"), or are left out with `"show_planned_coursework": false` in `education`; visa details are never printed.
 5. Escalates to Needs Me instead of tailoring when there's no usable description, a hard requirement isn't met (years of experience, "must have" a missing skill), or required skills are missing with none of the candidate's named.
 
 **Rendering (`resume_render.py`):**
 * **PDF:** HTML printed by Chrome, ATS-friendly, Times New Roman, one column, real "•" bullets in the text layer.
 * **Dates** are copied exactly from `candidate.json`, which uses the format `Month YYYY - Present` (e.g. `September 2026 - Present`).
-* **Links:** the header shows short clickable labels (LinkedIn | GitHub | Portfolio), and project titles are hyperlinks with no raw URLs printed.
-* **Exactly one page:** it first tightens size and spacing within readable limits, then trims non-metric bullets before metric ones.
+* **Links:** full URLs are printed as plain text, so they can be copy-pasted, and are clickable: header links on their own line, project links next to the project name.
+* **Exactly one page:** it uses the roomiest layout that fits, tightening size and spacing within readable limits, then trims non-metric bullets before metric ones.
 * **DOCX:** a matching file built with python-docx (same font, real Word hyperlinks).
 
 **Verification** runs before any upload. A file that fails is never used.
 * **Layout and integrity:** 1 page; every skill, bullet and date matches `candidate.json` exactly (truth check); no invented skills or text.
 * **Text extraction:** pypdf, pdfminer and poppler's `pdftotext` (if installed) each find every bullet with a "• " marker, intact dates, and no backslashes or hidden characters.
-* **Links and fonts:** all header and project links are clickable in the PDF and the DOCX; only the intended font is embedded.
+* **Links and fonts:** all header and project URLs are printed unbroken in the PDF, and clickable in the PDF and the DOCX; only the intended font is embedded.
 
 **Modes** (`TAILOR_MODE` in `config.py`):
 
