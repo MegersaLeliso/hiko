@@ -166,6 +166,9 @@ question. Save the answer as an approved rule, then press **Retry**.
 **↻ Re-run all** leaves alone jobs that are closed, possibly submitted, behind a CAPTCHA, on a locked account, on
 LinkedIn or not eligible, and says how many of each it skipped.
 
+**Excluded companies** (`EXCLUDED_COMPANIES` in `config.py`) are never applied to: new listings go straight to Filtered
+out, and Retry and Override refuse them. After adding a company, `python exclusions.py` lists its queued jobs and `--yes` moves them.
+
 **Goes to Needs Me (never guessed):**
 * Unanswered questions.
 * Right-to-work, permanent-authorization, sponsorship and OPT-extension questions (unless the profile says U.S. citizen / permanent resident), even if a saved draft already filled them in.

@@ -29,6 +29,7 @@ import httpx
 import yaml
 
 import db
+from exclusions import excluded_reason
 from config import (SHELF_ATS, SHELF_CACHE, SHELF_CONCURRENCY_PER_ATS, SHELF_DAYS_WINDOW, SHELF_MAX_COMPANIES_PER_RUN,
                     SHELF_REFRESH_HOURS, SHELF_REGISTRY_URL, SHELF_REQUEST_PAUSE)
 from filter import check_location, check_text
@@ -339,7 +340,8 @@ def scout(dry_run: bool = False, log=print, client: httpx.Client | None = None, 
             counts["duplicates"] += 1
             continue
         source_urls.add(n["source_url"]); url_keys.add(ukey); role_keys.add(rkey)
-        n["reason"] = check_location(n["location"], n["work_model"], n["apply_url"], "") \
+        n["reason"] = excluded_reason(n["company"], n["apply_url"]) \
+            or check_location(n["location"], n["work_model"], n["apply_url"], "") \
             or check_text(f"{n['title']}.", n["title"])
         n["rank"], n["why"] = simplify_rank({"title": n["title"], "apply_url": n["apply_url"],
                                              "age_days": n["age_days"] if n["age_days"] is not None else 15,

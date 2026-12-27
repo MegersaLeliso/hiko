@@ -29,6 +29,7 @@ from playwright.async_api import Page, async_playwright
 
 import db
 import visa_queue
+from exclusions import job_excluded
 from answers import load_profile
 from ats.core import CONFIRM_RX, Blocked, NeedsVisible, confirm_submission, fill_form, hard_blockers, scan  # noqa: F401 (re-exported)
 from browser import open_context
@@ -473,6 +474,10 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
     log(f"[apply] {'LIVE' if live else 'DRY-RUN'}: {len(jobs)} candidate job(s), form limit {limit}")
     for job in jobs:
         ats_guess = detect_ats(job.get("apply_url") or "")
+        if (why := job_excluded(job)):          # whatever queued it (--job, --ids, Retry, Override): never opened
+            db.update_job(job["id"], status="FILTERED_OUT", filter_reason=why)
+            log(f"[apply] {job['company']} – {job['title']}: FILTERED_OUT ({why})")
+            continue
         # per-run opt-out (e.g. BOT_DEFER_ATS=oracle while Oracle sites rate-limit sign-in codes): leave the job untouched
         if ats_guess in {x.strip() for x in os.environ.get("BOT_DEFER_ATS", "").split(",") if x.strip()}:
             continue

@@ -14,6 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 import db
+from exclusions import excluded_reason
 from config import UNDERCLASSMEN_CACHE, UNDERCLASSMEN_LISTINGS_URL
 from filter import check_location, check_text
 
@@ -182,7 +183,8 @@ def scout(log=print) -> int:
             seen_urls.add(apply_key)
             seen_roles.add(role)
 
-            reason = check_location(job["location"], job["work_model"], job["apply_url"], job["qualifications"]) \
+            reason = excluded_reason(job["company"], job["apply_url"]) \
+                or check_location(job["location"], job["work_model"], job["apply_url"], job["qualifications"]) \
                 or check_text(f"{job['title']}.\n{job['qualifications']}", job["title"])
             conn.execute(
                 """INSERT OR IGNORE INTO jobs (source_url, apply_url, category, company, title, location, work_model,

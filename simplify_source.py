@@ -20,6 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 import db
+from exclusions import excluded_reason
 from config import (SIMPLIFY_ALLOW_ADVANCED, SIMPLIFY_CACHE, SIMPLIFY_CATEGORIES, SIMPLIFY_DAYS_WINDOW,
                     SIMPLIFY_LISTINGS_URL, SIMPLIFY_TERM)
 from filter import check_location, check_text
@@ -238,7 +239,7 @@ def scout(dry_run: bool = False, log=print, top: int = 20) -> dict:
 
     filtered, keep = [], []
     for n in new:
-        n["reason"] = constraint_reason(n)
+        n["reason"] = excluded_reason(n["company"], n["apply_url"]) or constraint_reason(n)
         n["rank"], n["why"] = rank(n)
         (filtered if n["reason"] else keep).append(n)
     keep.sort(key=lambda n: (-n["rank"], n["age_days"]))

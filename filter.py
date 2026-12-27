@@ -324,6 +324,9 @@ def _rerank(job: dict, text: str) -> float | None:
 
 
 async def run_filter(ctx, log=print):
+    from exclusions import sweep
+    for h in sweep():                 # also catches a company only recognisable by its resolved apply link
+        log(f"[filter] OUT  {h['company']} – {h['title']}: {h['reason']}")
     from config import SHELF_FILTER_LIMIT, SIMPLIFY_FILTER_LIMIT
     resolved = db.jobs_with_status("RESOLVED")
     caps = {"simplify_summer2027": ("Simplify", SIMPLIFY_FILTER_LIMIT), "shelf": ("Shelf", SHELF_FILTER_LIMIT)}

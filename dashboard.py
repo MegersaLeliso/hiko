@@ -25,6 +25,7 @@ import visa_queue
 from answers import claims_unrestricted_work_auth
 from applier import approve_site, approved_sites, rerun_skip
 from ats.wizard import site_key
+from exclusions import job_excluded
 from config import (DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT,
                     SCREENSHOT_DIR, SOURCE_LABELS)
 
@@ -618,9 +619,17 @@ def mark_applied(job_id: int):
     return HTMLResponse('<span class="text-emerald-600 font-medium">Marked applied ✓</span>')
 
 
+def _refuse_excluded(job_id: int):
+    with db.connect() as c:
+        why = job_excluded(c.execute("SELECT company, apply_url, source_url FROM jobs WHERE id=?", (job_id,)).fetchone())
+    return HTMLResponse(f'<span class="text-amber-600">{escape(why)}. Change EXCLUDED_COMPANIES in config.py to allow it.</span>') if why else None
+
+
 @app.post("/jobs/{job_id}/retry", response_class=HTMLResponse)
 def retry(job_id: int):
     """After you fixed the blocker (verified an email, stored the Keychain password, ...): queue it for the applier again."""
+    if (no := _refuse_excluded(job_id)):
+        return no
     db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
     return HTMLResponse('<span class="text-sky-600 font-medium">Queued for next run ✓</span>')
 
@@ -628,6 +637,8 @@ def retry(job_id: int):
 @app.post("/jobs/{job_id}/restore", response_class=HTMLResponse)
 def restore(job_id: int):
     """Override a filter decision: send the job back through the applier."""
+    if (no := _refuse_excluded(job_id)):
+        return no
     with db.connect() as c:
         has_url = c.execute("SELECT apply_url FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
     db.update_job(job_id, status="ELIGIBLE" if has_url else "NEW",
@@ -651,7 +662,8 @@ def _visa_ctx(j: dict) -> dict:
         if q["kind"] == "checkbox":
             q["choices"] = ["Yes"]
     other = [r for r in (j.get("blocker_reason") or "").split(" | ") if r.strip() and not visa_queue.parse(r)] if qs else []
-    return {"qs": qs, "other": other, "stop": rerun_skip(j.get("blocker_reason"), j.get("run_log"))}
+    return {"qs": qs, "other": other,
+            "stop": "at an excluded company" if job_excluded(j) else rerun_skip(j.get("blocker_reason"), j.get("run_log"))}
 
 
 @app.post("/jobs/{job_id}/visa-answers", response_class=HTMLResponse)
@@ -684,10 +696,10 @@ def rerun_needs():
     if running():
         return HTMLResponse('<span class="text-amber-600">Another run is already using the browser — wait for it to finish.</span>')
     with db.connect() as c:
-        rows = c.execute("SELECT id, blocker_reason, run_log FROM jobs WHERE status='NEEDS_YOU'").fetchall()
+        rows = c.execute("SELECT id, company, apply_url, source_url, blocker_reason, run_log FROM jobs WHERE status='NEEDS_YOU'").fetchall()
     ids, kept = [], {}
     for r in rows:
-        why = rerun_skip(r["blocker_reason"], r["run_log"])
+        why = "excluded company" if job_excluded(r) else rerun_skip(r["blocker_reason"], r["run_log"])
         if why:
             kept[why] = kept.get(why, 0) + 1
         else:

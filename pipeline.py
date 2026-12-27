@@ -17,6 +17,7 @@ import db
 from applier import run_applier_passes, sync_email_status
 from browser import open_context
 from config import HEADLESS_RESOLVE, LOG_DIR, MAX_APPLY_PER_RUN, MAX_RESOLVE_PER_RUN
+from exclusions import sweep
 from filter import run_filter
 from scraper import resolve_urls, scout
 
@@ -58,6 +59,8 @@ async def main(a):
                 await asyncio.to_thread(shelf_source.scout, False, log)
             except Exception as e:
                 log(f"[shelf] skipped this run: {type(e).__name__}: {str(e)[:160]}")
+    if (gone := sweep()):             # before resolve, so excluded companies don't use up its limit
+        log(f"[exclude] {len(gone)} job(s) at excluded companies moved to Filtered out")
     async with async_playwright() as pw:
         ctx = await open_context(pw, headless=HEADLESS_RESOLVE)
         await resolve_urls(ctx, log, limit=a.resolve_limit)

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 import db
+from exclusions import excluded_reason
 from config import (CATEGORIES, DAYS_WINDOW, FRESHMAN_ONLY_CATEGORIES, FRESHMAN_TEXT_RX, FRESHMAN_TITLE_RX,
                     MAX_RESOLVE_PER_RUN, SOURCE_URL)
 from filter import check_location, check_text
@@ -112,7 +113,7 @@ def scout(log=print) -> int:
                     if c.execute("SELECT 1 FROM jobs WHERE source_url=?", (url,)).fetchone():
                         continue
                     title, loc = r.get("Position Title", ""), r.get("Location", "")
-                    reason = check_location(loc, r.get("Work Model", "")) or \
+                    reason = excluded_reason(r.get("Company"), url) or check_location(loc, r.get("Work Model", "")) or \
                         check_text(f"{title}.\n{r.get('Qualifications', '')}", title)
                     ts = db.now()
                     c.execute(
