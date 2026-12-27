@@ -1,0 +1,31 @@
+{# Your own answers to one job's work-authorization questions. Nothing is pre-selected; swapped in place on save. #}
+<form id="visa-{{ j.id }}" class="visa" hx-post="/jobs/{{ j.id }}/visa-answers" hx-target="this" hx-swap="outerHTML">
+  {% for q in j.visa.qs %}
+  <fieldset class="visa-q">
+    <legend>{{ q.label }}</legend>
+    {% if q.choices and q.choices|length <= 6 %}
+      {% for o in q.choices %}
+      <label><input type="radio" name="q:{{ q.key }}" value="{{ o }}" {{ 'checked' if q.answer and q.answer|lower == o|lower }}> {{ 'Tick this box' if q.kind == 'checkbox' else o }}</label>
+      {% endfor %}
+    {% elif q.choices %}
+      <select name="q:{{ q.key }}" class="search" aria-label="{{ q.label }}">
+        <option value="">Choose your answer</option>
+        {% for o in q.choices %}<option {{ 'selected' if q.answer and q.answer|lower == o|lower }}>{{ o }}</option>{% endfor %}
+      </select>
+    {% elif not q.hidden %}
+      <input type="text" name="q:{{ q.key }}" value="{{ q.answer or '' }}" maxlength="500" class="search" aria-label="{{ q.label }}"
+             placeholder="Type your answer{{ ' exactly as the option reads' if q.options_text }}">
+      {% if q.kind == 'combobox' %}<div class="meta">This is a drop-down. If your text isn't exactly one of its options, the job comes back here with the options listed.</div>{% endif %}
+      {% if q.options_text %}<div class="meta">Options on the form: {{ q.options_text }}</div>{% endif %}
+    {% endif %}
+    {% if q.hidden %}<div class="meta">Not offered, because it claims permanent or unrestricted authorization: {{ q.hidden | join(' · ') }}</div>{% endif %}
+  </fieldset>
+  {% endfor %}
+  {% if j.visa.other %}<div class="meta">Also blocked by {{ j.visa.other|length }} other item{{ 's' if j.visa.other|length > 1 }}: this job can come back to Needs Me after your answers.</div>{% endif %}
+  <div class="flex flex-wrap items-center gap-2 mt-1">
+    <button type="submit" class="btn btn-sm">Save</button>
+    {% if j.visa.stop %}<span class="meta">Can't be queued: {{ j.visa.stop }}</span>
+    {% else %}<button type="submit" name="then" value="queue" class="btn btn-sm btn-primary" title="The next run fills in the rest and, in live mode, submits it">Save and queue</button>{% endif %}
+    {% if msg %}<span class="text-sm {{ 'text-amber-600' if err else 'text-emerald-600' }}" role="status">{{ msg }}</span>{% endif %}
+  </div>
+</form>

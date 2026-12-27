@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from playwright.async_api import Page, async_playwright
 
 import db
+import visa_queue
 from answers import load_profile
 from ats.core import CONFIRM_RX, Blocked, NeedsVisible, confirm_submission, fill_form, hard_blockers, scan  # noqa: F401 (re-exported)
 from browser import open_context
@@ -506,6 +507,7 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
         log(f"[apply] {job['company']} – {job['title']}  ({job['apply_url'][:80]})")
         profile["_job"] = {"company": job["company"], "title": job["title"], "ats": job.get("ats") or "",   # for tailored short answers
                            "source": job.get("source") or "", "location": job.get("location") or ""}                                              # where the bot found the job ("How did you hear")
+        profile["_job"]["own_answers"] = visa_queue.answers_for(job["id"])     # your visa answers, for this job only
         profile.pop("_gh_emp_block", None)
         profile.pop("_wd_fallback_exp", None)      # per-job: never carry the fallback job over from the previous application
         try:
@@ -519,6 +521,7 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
                 except Exception:
                     pass
         attempted += 1
+        visa_queue.record(job["id"], profile["_job"].get("asked"))
         if status == "NEEDS_VISIBLE":
             job["_why"] = extra.get("blocker_reason") or ""
             job["_log"] = extra.get("run_log") or ""

@@ -182,6 +182,14 @@ CREATE TABLE IF NOT EXISTS digest_reported (     -- (job, outcome) pairs already
 """
 
 
+VISA_ANSWERS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS visa_answers (        -- work-authorization questions per job and YOUR answers (visa_queue.py)
+  job_id INTEGER NOT NULL, qkey TEXT NOT NULL, label TEXT NOT NULL, what TEXT, kind TEXT, options TEXT,
+  answer TEXT, seen_at TEXT, answered_at TEXT, PRIMARY KEY (job_id, qkey)
+);
+"""
+
+
 def init_db():
     with connect() as c:
         c.executescript(SCHEMA)
@@ -189,6 +197,7 @@ def init_db():
         c.executescript(INVITE_REVIEW_SCHEMA)
         c.executescript(INVITE_IGNORE_SCHEMA)
         c.executescript(AI_ANSWER_SCHEMA)
+        c.executescript(VISA_ANSWERS_SCHEMA)
         c.executescript(DIGEST_SCHEMA)
         c.executescript(RESUME_SCHEMA)
         c.executescript(SOURCE_RUNS_SCHEMA)
