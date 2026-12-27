@@ -28,6 +28,8 @@ from urllib.parse import urlsplit
 from playwright.async_api import Page, async_playwright
 
 import db
+import visa_queue
+from exclusions import job_excluded
 from answers import load_profile
 from ats.core import CONFIRM_RX, Blocked, NeedsVisible, confirm_submission, fill_form, hard_blockers, scan  # noqa: F401 (re-exported)
 from browser import open_context
@@ -472,6 +474,10 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
     log(f"[apply] {'LIVE' if live else 'DRY-RUN'}: {len(jobs)} candidate job(s), form limit {limit}")
     for job in jobs:
         ats_guess = detect_ats(job.get("apply_url") or "")
+        if (why := job_excluded(job)):          # whatever queued it (--job, --ids, Retry, Override): never opened
+            db.update_job(job["id"], status="FILTERED_OUT", filter_reason=why)
+            log(f"[apply] {job['company']} – {job['title']}: FILTERED_OUT ({why})")
+            continue
         # per-run opt-out (e.g. BOT_DEFER_ATS=oracle while Oracle sites rate-limit sign-in codes): leave the job untouched
         if ats_guess in {x.strip() for x in os.environ.get("BOT_DEFER_ATS", "").split(",") if x.strip()}:
             continue
@@ -506,6 +512,7 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
         log(f"[apply] {job['company']} – {job['title']}  ({job['apply_url'][:80]})")
         profile["_job"] = {"company": job["company"], "title": job["title"], "ats": job.get("ats") or "",   # for tailored short answers
                            "source": job.get("source") or "", "location": job.get("location") or ""}                                              # where the bot found the job ("How did you hear")
+        profile["_job"]["own_answers"] = visa_queue.answers_for(job["id"])     # your visa answers, for this job only
         profile.pop("_gh_emp_block", None)
         profile.pop("_wd_fallback_exp", None)      # per-job: never carry the fallback job over from the previous application
         try:
@@ -519,6 +526,7 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
                 except Exception:
                     pass
         attempted += 1
+        visa_queue.record(job["id"], profile["_job"].get("asked"))
         if status == "NEEDS_VISIBLE":
             job["_why"] = extra.get("blocker_reason") or ""
             job["_log"] = extra.get("run_log") or ""
@@ -570,6 +578,25 @@ async def run_applier_passes(pw, live: bool, job_id: int | None = None, limit: i
 # a submission may already have gone through for these: never re-queue them automatically
 MAYBE_SUBMITTED_RX = re.compile(db.SUBMITTED_RX.pattern + r"|CAPTCHA after Submit|took longer than|clicked Submit|"
                                 r"Submit already went through|dialog opened at Submit", re.I)
+
+
+# "Re-run all" on the dashboard leaves these Needs Me jobs alone (first match wins; the label is shown in the summary)
+RERUN_SKIP = [
+    ("possibly submitted", re.compile(MAYBE_SUBMITTED_RX.pattern + r"|resubmit|not confirmed", re.I)),
+    ("closed", re.compile(r"posting (appears )?closed|opportunity is (currently )?not available", re.I)),
+    ("locked account", re.compile(r"account (is |has been )?locked|too many (failed |verification |sign-?in )?attempts", re.I)),
+    ("CAPTCHA", re.compile(r"captcha|bot-check|not a robot", re.I)),
+    ("LinkedIn", re.compile(r"^LinkedIn\b", re.I)),
+    ("not eligible", re.compile(r"^not eligible", re.I)),
+]
+
+
+def rerun_skip(blocker: str | None, run_log: str | None = "") -> str | None:
+    """Why a bulk re-run must not touch this job, or None. The run log is checked too, but only for signs of a submit:
+    its other lines describe steps that may have been passed."""
+    if MAYBE_SUBMITTED_RX.search(run_log or ""):
+        return RERUN_SKIP[0][0]
+    return next((why for why, rx in RERUN_SKIP if rx.search(blocker or "")), None)
 
 
 def requeue_needs_me(pattern: str, apply: bool = False, to: str = "ELIGIBLE") -> list[dict]:

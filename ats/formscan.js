@@ -62,6 +62,23 @@
     return "";
   };
 
+  // the one <label> in a small wrapper that holds only this control. Cornerstone links it to an id that no element has
+  // (<div data-tag=X><label for=X>First Name*</label>…<input>), so without this all fields get the section heading
+  const CONTROLS = "input:not([type=hidden]), select, textarea";
+  const ownWrapper = (el) => {
+    for (let a = el.parentElement, i = 0; a && i < 5; i++, a = a.parentElement) {
+      if (a.querySelectorAll(CONTROLS).length > 1) return null;
+      const labs = [...a.querySelectorAll("label")].filter((l) => clean(l.innerText));
+      if (labs.length > 1) return null;
+      if (labs.length === 1) {
+        const lab = labs[0];
+        const other = lab.htmlFor && rootOf(el).querySelector(`[id="${CSS.escape(lab.htmlFor)}"]`);
+        return other && other !== el && !other.contains(el) ? null : { box: a, text: clean(lab.innerText) };
+      }
+    }
+    return null;
+  };
+
   // nearest text before the element (question text sitting above a radio group / input)
   const precedingText = (el) => {
     let a = el;
@@ -98,7 +115,29 @@
 
   // placeholder names some UI kits put in aria-label ("checkbox label", "otp-input"): not a real label
   const junkLabel = (t) => /^(checkbox|radio|input|text|field|otp|select|toggle)([ _-]?(label|input|field|box))?$/i.test(clean(t || ""));
+  // SmartRecruiters screening questions: the input is 2-4 shadow roots deep and only an outer host component carries the
+  // question, as aria-label="Select <question>" or as slotted text. Stops at the first host that says anything, and
+  // never uses one that holds several controls (that text would belong to another question).
+  const hostText = (el) => {
+    const tidy = (t) => clean((t || "").replace(/\*\*/g, "")).replace(/\s*\b\d+\s*\/\s*\d+$/, "");      // "0/200" counter
+    let host = el.getRootNode().host;
+    for (let i = 0; host && i < 6; i++, host = host.getRootNode().host || (host.parentElement && host.parentElement.closest("sr-question-field-select, sr-question-field-text, sr-question-field-textarea"))) {
+      if (deepAll(host, CONTROLS).length + (host.shadowRoot ? deepAll(host.shadowRoot, CONTROLS).length : 0) > 1) return "";
+      const aria = tidy(host.getAttribute("aria-label")).replace(/^select\s+(?=\S)/i, "");
+      if (/[a-z]{2}/i.test(aria) && !junkLabel(aria)) return aria.slice(0, 400);
+      const t = tidy(host.innerText);
+      if (/[a-z]{2}/i.test(t)) return t.slice(0, 400);
+    }
+    return "";
+  };
+  // a label that is only a required mark ("*") names nothing: ask the outer components instead
   const labelFor = (el) => {
+    const t = ownLabel(el);
+    if (/[^\s*✱:]/.test(t)) return t;
+    const h = hostText(el);
+    return h ? h + (t ? " *" : "") : t;
+  };
+  const ownLabel = (el) => {
     const by = el.getAttribute("aria-labelledby");
     if (by) {
       const t = by.split(/\s+/).map((id) => rootOf(el).querySelector(`[id="${CSS.escape(id)}"]`) || document.getElementById(id)).filter(Boolean).map((x) => x.innerText).join(" ");
@@ -112,6 +151,8 @@
     if (anc) return anc;
     const sib = siblingLabel(el);
     if (sib) return sib;
+    const own = ownWrapper(el);
+    if (own) return own.text;
     const cl = containerLabel(el);
     if (cl) return cl;
     // inside a web component: the host element usually carries the label (<sdf-input label="Email Address">)
@@ -130,6 +171,9 @@
     // Oracle Recruiting Cloud: the field's own label carries input-row__label--required only when it is required
     const own = el.id && rootOf(el).querySelector(`label[for="${CSS.escape(el.id)}"]`);
     if (own && /input-row__label/.test(own.className)) return own.classList.contains("input-row__label--required");
+    // a field with its own wrapper is judged by that wrapper, not by a neighbour's "required" mark in the same section
+    const mine = ownWrapper(el);
+    if (mine && mine.text === clean(label) && containerLabel(el) !== mine.text) return !!mine.box.closest(".is-required, .required");
     const c = el.closest(CONTAINERS);
     return !!(c && (c.classList.contains("required") || c.querySelector(".required, [class*='required']")));
   };
@@ -177,7 +221,8 @@
         const rgLab = rg && ((rg.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => document.getElementById(id))
                               .filter(Boolean).map((e) => clean(e.innerText || e.textContent)).join(" ") || clean(rg.getAttribute("aria-label") || ""));
         let rawLabel = consentLabel || (fs && fs.querySelector("legend") && clean(fs.querySelector("legend").innerText)) || rgLab || containerLabel(el) || name;
-        if (machineName(rawLabel)) rawLabel = precedingText(el) || rawLabel;   // e.g. UKG "MultipleChoiceResponse0"
+        // e.g. UKG "MultipleChoiceResponse0", ClearCompany "future-consideration": the input's name is not a question
+        if (machineName(rawLabel) || rawLabel === el.name) rawLabel = precedingText(el) || rawLabel;
         out.push({
           bid: tag(el), kind: type === "radio" ? "radio" : "checkbox_group", inputType: type,
           label: stripMarks(rawLabel), required: group.some((g) => g.required) || isRequired(el, rawLabel),

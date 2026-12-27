@@ -22,7 +22,8 @@ Hiko is built around an early-career student's real constraints:
 * **Domestic or international.** The profile records citizenship and work authorization. For an `F-1` student it
   answers "have you used CPT/OPT before?" only from `prior_cpt_opt_used` in the profile, and the filter rejects listings that require citizenship or
   clearance or say they do not accept CPT/OPT/F-1. Right-to-work, permanent-authorization and
-  sponsorship questions always go to Needs Me, and no option claiming permanent or unrestricted authorization is
+  sponsorship questions always go to Needs Me. The Visa / Auth group there lets the student answer them job by job
+  (each answer is used only for that question on that job), and no option claiming permanent or unrestricted authorization is
   ever picked.
 * **Answer provenance.** Every form answer comes from the profile, a rule the student approved, or a small set of
   guarded low-risk predictions, and the applier logs where each answer came from. The résumé tailor only
@@ -161,6 +162,12 @@ résumé "⋯" menu on the dashboard.
 
 If none of these gives a required field a safe answer, the job stops and goes to Needs Me with the exact
 question. Save the answer as an approved rule, then press **Retry**.
+
+**↻ Re-run all** leaves alone jobs that are closed, possibly submitted, behind a CAPTCHA, on a locked account, on
+LinkedIn or not eligible, and says how many of each it skipped.
+
+**Excluded companies** (`EXCLUDED_COMPANIES` in `config.py`) are never applied to: new listings go straight to Filtered
+out, and Retry and Override refuse them. After adding a company, `python exclusions.py` lists its queued jobs and `--yes` moves them.
 
 **Goes to Needs Me (never guessed):**
 * Unanswered questions.

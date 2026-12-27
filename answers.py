@@ -130,7 +130,29 @@ def _work_auth_guard(f, p, label, L, choice):
     else:
         return None
     opts = f" (options: {', '.join(f['options'][:8])})" if f.get("options") else ""
-    return Answer("block", f"{what} — needs your answer: “{label}”{opts}", extra={"guard": True})
+    hit = Answer("block", f"{what} — needs your answer: “{label}”{opts}",
+                 extra={"guard": True, "ask": {"label": label, "what": what.removesuffix(" question"), "kind": f.get("kind") or "",
+                                               "options": list(f.get("options") or [])}})
+    return _your_answer(f, p, label, what, opts, choice, hit)
+
+
+def _your_answer(f, p, label, what, opts, choice, hit):
+    """The answer YOU saved on the dashboard for exactly this question on exactly this job (visa_queue.py), else `hit`
+    (Needs Me). An option claiming permanent / unrestricted authorization is still never picked."""
+    from visa_queue import question_key, same_option
+    mine = ((p.get("_job") or {}).get("own_answers") or {}).get(question_key(label))
+    if not mine or claims_unrestricted_work_auth(mine):
+        return hit
+    extra = {"override_prefill": True, "own": mine, "ask": hit.extra["ask"]}
+    note = "your answer for this job"
+    if f.get("kind") == "checkbox":
+        return Answer("check", True, note=note, extra=extra) if same_option(mine, "yes") else hit
+    if not choice:
+        return Answer("text", mine, note=note, extra=extra)
+    if f.get("options") and not any(same_option(mine, o) for o in f["options"]):
+        return Answer("block", f"{what} — your saved answer “{mine}” is not one of the options; needs your answer: “{label}”{opts}",
+                      extra=hit.extra)
+    return Answer("choice", [rf"^\s*{re.escape(mine)}\s*$"], query=mine if len(mine) <= 40 else "", note=note, extra=extra)
 
 
 # ---------------------------------------------------------------- weekly hours / earliest start: U.S. summer internships only

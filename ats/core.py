@@ -673,6 +673,30 @@ def _addr_mismatch(label: str, value: str, profile: dict) -> bool:
     return False
 
 
+def _note_question(profile: dict, ans: Answer) -> None:
+    """Keep a blocked work-authorization question (exact text and options) for the dashboard's answer view."""
+    if ans.extra.get("ask"):
+        profile.setdefault("_job", {}).setdefault("asked", []).append(ans.extra["ask"])
+
+
+async def _fill(page: Page, profile: dict, f: dict, ans: Answer) -> str:
+    """fill_field; if YOUR work-authorization answer isn't an option of the form (a drop-down shows its options only once
+    opened), the question goes back to you with the real options, whether or not the form requires it."""
+    if not ans.extra.get("own"):
+        return await fill_field(page, f, ans)
+    try:
+        what = await fill_field(page, f, ans)
+        if not what.startswith("left blank"):
+            return what
+    except Blocked:
+        pass
+    ask = ans.extra["ask"]
+    options = list(ans.extra.get("seen_options") or ask["options"])
+    profile.setdefault("_job", {}).setdefault("asked", []).append({**ask, "options": options})
+    raise Blocked(f"{ask['what']} question — your saved answer “{ans.extra['own']}” is not one of the options; needs your answer: "
+                  f"“{ask['label']}”" + (f" (options: {', '.join(options[:8])})" if options else ""))
+
+
 async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = False) -> None:
     fields = await scan(page)
     if not fields:
@@ -687,6 +711,7 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
             log.append(f"keep  [{f['kind']}] {f['label'][:70]} = {f['value'][:40]} (already filled; no rule)")
             continue
         if ans.action == "block":
+            _note_question(profile, ans)
             blockers.append(ans.value)
         elif ans.action != "skip":
             plan.append((f, ans))
@@ -733,7 +758,7 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
                 log.append(f"keep  [{f['kind']}] {f['label'][:70]} = {live[:40]}")
                 continue
         try:
-            what = await fill_field(page, f, ans)
+            what = await _fill(page, profile, f, ans)
         except Blocked:
             raise
         except Exception as e:
@@ -767,7 +792,13 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
             if f.get("value") and f["kind"] in ("text", "textarea", "combobox"):
                 pre = resolve(f, profile)
                 if pre.extra.get("guard"):
+                    _note_question(profile, pre)
                     raise Blocked(pre.value)
+                if pre.extra.get("own"):       # your own answer replaces whatever the portal prefilled
+                    await _clear_quiet(page.locator(f'[data-bot-id="{f["bid"]}"]'))
+                    plan.append((f, pre))
+                    log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await _fill(page, profile, f, pre)} ({pre.note})")
+                    continue
                 if pre.action == "clear":      # optional phone number prefilled by the portal
                     log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await fill_field(page, f, Answer('clear'))} (optional phone)")
                     continue
@@ -777,11 +808,12 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
                 continue
             ans = resolve(f, profile)
             if ans.action == "block":
+                _note_question(profile, ans)
                 raise Blocked(ans.value)
             if ans.action != "skip":
                 plan.append((f, ans))
                 tag = "re-rendered" if f["label"] in gone else "conditional"
-                log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await fill_field(page, f, ans)} ({tag})")
+                log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await _fill(page, profile, f, ans)} ({tag})")
 
     # an optional phone number we cleared can come back when the portal re-parses the résumé (UKG): clear it again
     for f in await scan(page):
@@ -800,7 +832,7 @@ async def fill_form(page: Page, profile: dict, log: list, allow_empty: bool = Fa
             ans = resolve(f, profile)
             if ans.action not in ("skip", "block"):
                 await page.wait_for_timeout(600)
-                log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await fill_field(page, f, ans)} (retry: was still empty)")
+                log.append(f"fill  [{f['kind']}] {f['label'][:70]} -> {await _fill(page, profile, f, ans)} (retry: was still empty)")
         if retry:
             await page.wait_for_timeout(800)
             final = await scan(page)

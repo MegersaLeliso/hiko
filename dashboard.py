@@ -21,8 +21,11 @@ from markupsafe import Markup, escape
 
 import db
 import mail_check
-from applier import approve_site, approved_sites
+import visa_queue
+from answers import claims_unrestricted_work_auth
+from applier import approve_site, approved_sites, rerun_skip
 from ats.wizard import site_key
+from exclusions import job_excluded
 from config import (DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT,
                     SCREENSHOT_DIR, SOURCE_LABELS)
 
@@ -38,7 +41,7 @@ BLOCKER_KINDS = [   # triage groups; first match wins (the ORDER of this list is
         r"visa|sponsor|(?-i:\bOPT\b)(?![- ]?(out\b|in\b(?! the)))|\bCPT\b|(optional|curricular) practical training|"      # OPT, not "opt out"
         r"work[- ]authori|citizenship|U\.?S\. person|export[- ]control|export administration|"
         r"(authori[sz]ed|eligible|entitled|permitted|allowed) to (legally )?work|(legally|lawfully) work|right to (live and )?work", re.I)),
-    # a submit that may or may not have gone through: never blindly retried (see NO_RERUN)
+    # a submit that may or may not have gone through: never blindly retried (see applier.RERUN_SKIP)
     ("unconfirmed", "Submit unconfirmed", re.compile(r"no confirmation after submit|not confirmed|do not (blindly )?resubmit", re.I)),
     ("closed", "Closed posting", re.compile(r"posting (appears )?closed|no longer (accepting|available)|"
                                            r"opportunity is currently not available|position (has been )?filled", re.I)),
@@ -136,7 +139,6 @@ def momentum() -> dict:
             "tabs": {"needs": st.get("NEEDS_YOU", 0), "applied": st.get("APPLIED", 0) + st.get("MANUALLY_APPLIED", 0)}}
 MODE_FILE = DATA_DIR / "dashboard_mode.json"
 # Needs Me rows that "Re-run Applier" must never touch: possible duplicate submissions, LinkedIn, ineligible
-NO_RERUN = re.compile(r"no confirmation|resubmit|linkedin|^not eligible", re.I)
 LOG_FILE = LOG_DIR / "pipeline.log"
 _proc: subprocess.Popen | None = None
 
@@ -386,6 +388,9 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
             jobs = [j for j in jobs if blocker_kind(j.get("blocker_reason"))[0] == kind]
     shown_of = len(jobs)
     jobs = jobs[:TAB_LIMIT]
+    if kind == "visa":
+        for j in jobs:
+            j["visa"] = _visa_ctx(j)
     approved = approved_sites()
     rvs = _latest_resumes([j["id"] for j in jobs]) if name in ("needs", "applied") else {}
     links = _email_links([j["id"] for j in jobs]) if name == "applied" else {}
@@ -614,9 +619,17 @@ def mark_applied(job_id: int):
     return HTMLResponse('<span class="text-emerald-600 font-medium">Marked applied ✓</span>')
 
 
+def _refuse_excluded(job_id: int):
+    with db.connect() as c:
+        why = job_excluded(c.execute("SELECT company, apply_url, source_url FROM jobs WHERE id=?", (job_id,)).fetchone())
+    return HTMLResponse(f'<span class="text-amber-600">{escape(why)}. Change EXCLUDED_COMPANIES in config.py to allow it.</span>') if why else None
+
+
 @app.post("/jobs/{job_id}/retry", response_class=HTMLResponse)
 def retry(job_id: int):
     """After you fixed the blocker (verified an email, stored the Keychain password, ...): queue it for the applier again."""
+    if (no := _refuse_excluded(job_id)):
+        return no
     db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
     return HTMLResponse('<span class="text-sky-600 font-medium">Queued for next run ✓</span>')
 
@@ -624,6 +637,8 @@ def retry(job_id: int):
 @app.post("/jobs/{job_id}/restore", response_class=HTMLResponse)
 def restore(job_id: int):
     """Override a filter decision: send the job back through the applier."""
+    if (no := _refuse_excluded(job_id)):
+        return no
     with db.connect() as c:
         has_url = c.execute("SELECT apply_url FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
     db.update_job(job_id, status="ELIGIBLE" if has_url else "NEW",
@@ -638,22 +653,67 @@ def dismiss(job_id: int):
     return HTMLResponse('<span class="text-slate-500 font-medium">Dismissed</span>')
 
 
+def _visa_ctx(j: dict) -> dict:
+    """The answer form of one Visa / Auth job: its questions, what else blocks it, and why it can't be queued (if so)."""
+    qs = visa_queue.questions(j["id"], j.get("blocker_reason") or "")
+    for q in qs:
+        q["choices"] = [o for o in q["options"] if not claims_unrestricted_work_auth(o)]
+        q["hidden"] = [o for o in q["options"] if claims_unrestricted_work_auth(o)]
+        if q["kind"] == "checkbox":
+            q["choices"] = ["Yes"]
+    other = [r for r in (j.get("blocker_reason") or "").split(" | ") if r.strip() and not visa_queue.parse(r)] if qs else []
+    return {"qs": qs, "other": other,
+            "stop": "at an excluded company" if job_excluded(j) else rerun_skip(j.get("blocker_reason"), j.get("run_log"))}
+
+
+@app.post("/jobs/{job_id}/visa-answers", response_class=HTMLResponse)
+async def visa_answers(request: Request, job_id: int):
+    """Save YOUR work-authorization answers for this one job; 'queue' also hands the job back to the applier."""
+    form = await request.form()
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None or row["status"] != "NEEDS_YOU":
+        return HTMLResponse('<span class="text-amber-600">This job is no longer in Needs Me — reload the page.</span>')
+    j = dict(row)
+    given = {k[2:]: str(v) for k, v in form.items() if k.startswith("q:")}
+    err = visa_queue.save(job_id, j["blocker_reason"] or "", given)
+    j["visa"] = _visa_ctx(j)
+    msg = err or "Saved for this job only."
+    if not err and form.get("then") == "queue":
+        if j["visa"]["stop"]:
+            err = msg = f"Saved, but not queued: this job is {j['visa']['stop']}. Check it yourself."
+        elif not j["visa"]["qs"] or any(not q["answer"] for q in j["visa"]["qs"]):
+            err = msg = "Saved, but not queued: answer every question first."
+        else:
+            db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
+            return HTMLResponse('<span class="text-sky-600 font-medium">Saved and queued: Hiko fills in the rest on the next run ✓</span>')
+    return templates.TemplateResponse(request, "_visa_form.html", {"j": j, "msg": msg, "err": bool(err)})
+
+
 @app.post("/needs/rerun", response_class=HTMLResponse)
 def rerun_needs():
     """Re-queue Needs Me jobs (after you added an answer / password / address) and run only the applier."""
     if running():
         return HTMLResponse('<span class="text-amber-600">Another run is already using the browser — wait for it to finish.</span>')
     with db.connect() as c:
-        rows = c.execute("SELECT id, blocker_reason FROM jobs WHERE status='NEEDS_YOU'").fetchall()
-    ids = [r[0] for r in rows if not NO_RERUN.search(r[1] or "")]
+        rows = c.execute("SELECT id, company, apply_url, source_url, blocker_reason, run_log FROM jobs WHERE status='NEEDS_YOU'").fetchall()
+    ids, kept = [], {}
+    for r in rows:
+        why = "excluded company" if job_excluded(r) else rerun_skip(r["blocker_reason"], r["run_log"])
+        if why:
+            kept[why] = kept.get(why, 0) + 1
+        else:
+            ids.append(r["id"])
+    if not ids:
+        return HTMLResponse('<span class="text-amber-600">Nothing to re-run: every Needs Me job is closed, possibly submitted, '
+                            'locked, behind a CAPTCHA, on LinkedIn or not eligible.</span>')
     # rows stay in Needs Me (with their reasons) until the applier actually re-processes them
     mode = get_mode()
     _start([str(ROOT / "applier.py"), "--live" if mode == "live" else "--dry-run", "--ids", ",".join(map(str, ids))],
            capture_stdout=True)
-    skipped = len(rows) - len(ids)
+    skipped = ", ".join(f"{n} {why}" for why, n in kept.items())
     return HTMLResponse(f'<span class="text-emerald-600">Re-running {len(ids)} job(s) in {"LIVE" if mode == "live" else "dry-run"} mode'
-                        f'{f" ({skipped} kept: unconfirmed submits / LinkedIn / not eligible)" if skipped else ""} — runs headless, '
-                        'a window opens only for CAPTCHAs.</span>')
+                        f'{f" (left alone: {skipped})" if skipped else ""} — runs headless.</span>')
 
 
 @app.post("/run", response_class=HTMLResponse)
