@@ -18,6 +18,7 @@
     "location": "Example City, ST",
     "degree": "Bachelor of Arts, Computer Science",
     "graduation": "Expected May 2030",
+    "gpa": "",
     "sat": "",
     "show_sat": false,
     "coursework": [

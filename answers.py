@@ -998,6 +998,14 @@ def resolve(f: dict, p: dict) -> Answer:
 
     # ---------------- education
     if _has(r"\bgpa\b|grade point", L):
+        if edu.get("gpa"):
+            # only a plain "your GPA" box gets the profile value; other GPAs, other scales and choices are the student's call
+            other = _has(r"high school|secondary|major|transfer|previous|prior|graduate|master|minimum|at least|above|below|"
+                         r"\bif (you|your|below|under|less)\b|\bwhy\b|explain|describe|discuss|weighted|\bact\b|\bsat\b", re.sub(r"undergraduate", "", L)) or \
+                (_has(r"scale|out of|/\s*\d", L) and not _has(r"(?<![\d.])4(\.0+)?(?![\d.]*\d)", L))
+            if kind in ("text", "textarea") and not other:
+                return Answer("text", str(edu["gpa"]), note="college GPA (profile)")
+            return Answer("block", f"Required GPA field needs your answer: “{label}”") if req else Answer("skip", "GPA left blank")
         if req and kind in ("text", "textarea") and f.get("inputType") not in ("number",):
             return Answer("text", "N/A", note="first-semester freshman, no GPA yet (profile gpa_note)")
         return Answer("block", f"Required GPA field (first-semester freshman, no GPA yet): “{label}”") if req else Answer("skip", "GPA left blank")
