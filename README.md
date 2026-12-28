@@ -106,7 +106,7 @@ marked approved.
 1. Splits the description into required / preferred / other sections, then matches canonical skills and role tags (backend, data, ML, IT, …).
 2. Orders skills by relevance, breaking ties by their order in `candidate.json`. This never depends on hash or set order, so the same job always produces the same résumé, and a test checks this across separate processes.
 3. Orders projects and entries with a stable sort: by relevance, ties in `candidate.json` order. Sections listed in the optional `"fixed_order"` (e.g. `["projects", "leadership"]`) always keep their `candidate.json` order.
-4. Uses only approved bullets. Planned courses go on their own line labeled with their term (e.g. "Spring 2027 Coursework"), or are left out with `"show_planned_coursework": false` in `education`; visa details are never printed. Set `"gpa": "4.0/4.0"` in `education` to print your GPA next to the degree (leave it empty to omit it).
+4. Uses only approved bullets. Planned courses go on their own line labeled with their term (e.g. "Spring 2027 Coursework"), or are left out with `"show_planned_coursework": false` in `education`; visa details are never printed. Set `"gpa": "4.0/4.0"` in `education` to print your GPA on its own line above the coursework (leave it empty to omit it).
 5. Escalates to Needs Me instead of tailoring when there's no usable description, a hard requirement isn't met (years of experience, "must have" a missing skill), or required skills are missing with none of the candidate's named.
 
 **Rendering (`resume_render.py`):**

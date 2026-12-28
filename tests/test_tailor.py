@@ -91,8 +91,8 @@ def main():
                 f"{a.planned_term} Coursework: " not in hidden and a.coursework_planned[0] not in hidden and "Relevant Coursework: " in hidden)
     gpa = copy.deepcopy(CAND)
     gpa["education"]["gpa"] = "4.0/4.0"
-    ok &= check("GPA is printed next to the degree only when set", "GPA" not in page and
-                f'{CAND["education"]["degree"]} | GPA: 4.0/4.0</span>' in build_html(a, gpa))
+    ok &= check("GPA is its own bullet right above the coursework, only when set", "GPA" not in page and
+                '\u2022 GPA: 4.0/4.0</div><div class="b">\u2022 Relevant Coursework: ' in build_html(a, gpa))
     urls = [l["url"] for l in CAND["contact"]["links"]] + [x["url"] for x in a.projects if x.get("url")]
     ok &= check("header and project URLs are printed in full", urls and all(f">{u}</a>" in page for u in urls))
 
