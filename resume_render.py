@@ -89,6 +89,11 @@ def _li(text: str) -> str:
     return f'<div class="b">\u2022 {_e(text)}</div>'
 
 
+def _degree(ed: dict) -> str:
+    """Degree line; the optional GPA ("4.0/4.0") shares it, so it costs no extra line on the page."""
+    return ed["degree"] + (f" | GPA: {ed['gpa']}" if ed.get("gpa") else "")
+
+
 def build_html(plan: tailor.Plan, cand: dict, level: int = 0) -> str:
     c, ed = cand["contact"], cand["education"]
     contact = [c["location"]]
@@ -104,7 +109,7 @@ def build_html(plan: tailor.Plan, cand: dict, level: int = 0) -> str:
         h = f"<h2>{HEADINGS[key]}</h2>"
         if key == "education":
             lines = [f'<div class="row"><span class="l org">{_e(ed["school"])}</span><span class="r">{_e(ed["location"])}</span></div>',
-                     f'<div class="row"><span class="l sub">{_e(ed["degree"])}</span><span class="r">{_e(ed["graduation"])}</span></div>',
+                     f'<div class="row"><span class="l sub">{_e(_degree(ed))}</span><span class="r">{_e(ed["graduation"])}</span></div>',
                      ""]
             if ed.get("show_sat") and ed.get("sat"):
                 lines.append(_li(ed["sat"]))
@@ -200,6 +205,8 @@ def verify_text(text: str, plan: tailor.Plan, cand: dict, where: str) -> list[st
     n = _norm(text)
     must = [cand["contact"]["name"], cand["contact"]["email"]] + [HEADINGS[k] for k in plan.section_order
                                                                    if k in ("education", "skills") or getattr(plan, k, None)]
+    if cand["education"].get("gpa"):
+        must.append(f"GPA: {cand['education']['gpa']}")
     probs += [f"{where}: missing “{m}”" for m in must if _norm(m) not in n]
     shown_skills = [s for v in plan.skills_by_category.values() for s in v]
     probs += [f"{where}: skill “{s}” not found in text" for s in shown_skills if _norm(s) not in n]
@@ -272,7 +279,7 @@ def build_docx(plan: tailor.Plan, cand: dict, path: Path) -> None:
         para(HEADINGS[key], bold=True, size=11.5, space=2)
         if key == "education":
             para(f"{ed['school']} — {ed['location']}", bold=True)
-            para(f"{ed['degree']} — {ed['graduation']}", italic=True)
+            para(f"{_degree(ed)} — {ed['graduation']}", italic=True)
             if ed.get("show_sat"):
                 bullet(ed["sat"])
             if plan.coursework_current:

@@ -87,5 +87,19 @@ expect(F("Are you a transitioning service member or on active duty?"), prof(), "
 p = prof(); p["eeo_demographics"]["veteran_status"] = "I am a protected veteran"
 expect(F("Disabled Veteran", "checkbox", req=True, options=[]), p, "block")                          # only skipped for non-veterans
 
+# ---- GPA: typed from the profile once there is one; other GPAs, other scales, dropdowns and yes/no stay with the student
+G = lambda lab, kind="text", req=True, options=(): F(lab, kind, req=req, options=list(options))
+expect(G("What is your overall GPA?"), prof(), "text", contains="N/A")                                 # no GPA in the profile
+p = prof(); p["education"]["gpa"] = "4.0"
+for lab in ("GPA", "What is your overall GPA?", "Undergraduate GPA", "Cumulative GPA (on a 4.0 scale)", "GPA (out of 4)", "GPA (if applicable)"):
+    expect(G(lab), p, "text", contains="4.0")
+    expect(G(lab, req=False), p, "text", contains="4.0")
+expect(G("Current GPA") | {"inputType": "number"}, p, "text", contains="4.0")
+for lab in ("High School GPA", "Major GPA", "GPA (5.0 scale)", "GPA out of 100", "If your GPA is below 3.0, please explain"):
+    expect(G(lab), p, "block")
+    expect(G(lab, req=False), p, "skip")
+expect(G("Is your cumulative GPA 3.0 or higher?", "radio", options=YN), p, "block")
+expect(G("GPA range", "select", options=["3.0-3.49", "3.5-4.0"]), p, "block")
+
 print("form-prefs tests:", "OK" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)
