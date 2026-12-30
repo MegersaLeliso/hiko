@@ -37,7 +37,7 @@
 {% endif %}
 
 {% if tab == 'needs' and kind == 'visa' and jobs %}
-<div class="meta mb-2">Answer these yourself. Each answer is used only for that question on that job; Hiko never suggests one or reuses it elsewhere, and fills in the rest of the form.</div>
+<div class="meta mb-2">Answer these yourself. Hiko never suggests an answer. Each one is used only on that job, unless you tick the box to copy it to pending jobs that ask the identical question; new jobs always ask you.</div>
 {% endif %}
 {% if tab == 'needs' and shown_of > jobs|length %}
 <div class="meta mb-2">Showing the newest {{ jobs|length }} of {{ shown_of }}{% if kind %} in this group{% endif %}: pick a group or search to see the rest.</div>

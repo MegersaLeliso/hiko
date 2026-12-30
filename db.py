@@ -185,7 +185,9 @@ CREATE TABLE IF NOT EXISTS digest_reported (     -- (job, outcome) pairs already
 VISA_ANSWERS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS visa_answers (        -- work-authorization questions per job and YOUR answers (visa_queue.py)
   job_id INTEGER NOT NULL, qkey TEXT NOT NULL, label TEXT NOT NULL, what TEXT, kind TEXT, options TEXT,
-  answer TEXT, seen_at TEXT, answered_at TEXT, PRIMARY KEY (job_id, qkey)
+  answer TEXT, seen_at TEXT, answered_at TEXT,
+  copied_from INTEGER,                           -- job you gave this answer on, when you copied it here (NULL = given on this job)
+  PRIMARY KEY (job_id, qkey)
 );
 """
 
@@ -205,6 +207,8 @@ def init_db():
         for col, decl in (("pid", "INTEGER"), ("collected_at", "TEXT")):
             if col not in have_d:
                 c.execute(f"ALTER TABLE digest_runs ADD COLUMN {col} {decl}")
+        if "copied_from" not in {r[1] for r in c.execute("PRAGMA table_info(visa_answers)")}:
+            c.execute("ALTER TABLE visa_answers ADD COLUMN copied_from INTEGER")
         have = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
         for col, decl in {**OUTCOME_COLUMNS, **RESUME_COLUMNS, **SOURCE_COLUMNS}.items():
             if col not in have:

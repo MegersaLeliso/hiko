@@ -22,8 +22,10 @@ Hiko is built around an early-career student's real constraints:
 * **Domestic or international.** The profile records citizenship and work authorization. For an `F-1` student it
   answers "have you used CPT/OPT before?" only from `prior_cpt_opt_used` in the profile, and the filter rejects listings that require citizenship or
   clearance or say they do not accept CPT/OPT/F-1. Right-to-work, permanent-authorization and
-  sponsorship questions always go to Needs Me. The Visa / Auth group there lets the student answer them job by job
-  (each answer is used only for that question on that job), and no option claiming permanent or unrestricted authorization is
+  sponsorship questions always go to Needs Me. The Visa / Auth group there lets the student answer them job by job.
+  An answer is used only for that question on that job, unless the student ticks the box to copy it to other jobs pending
+  right then with the identical question (same wording and options; never permanent-authorization or job-dependent
+  questions, never over an answer given on that job). Later jobs always ask again, and no option claiming permanent or unrestricted authorization is
   ever picked.
 * **Answer provenance.** Every form answer comes from the profile, a rule the student approved, or a small set of
   guarded low-risk predictions, and the applier logs where each answer came from. The résumé tailor only

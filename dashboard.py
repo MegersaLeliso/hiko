@@ -389,8 +389,9 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
     shown_of = len(jobs)
     jobs = jobs[:TAB_LIMIT]
     if kind == "visa":
+        waiting = visa_queue.pending()
         for j in jobs:
-            j["visa"] = _visa_ctx(j)
+            j["visa"] = _visa_ctx(j, waiting)
     approved = approved_sites()
     rvs = _latest_resumes([j["id"] for j in jobs]) if name in ("needs", "applied") else {}
     links = _email_links([j["id"] for j in jobs]) if name == "applied" else {}
@@ -653,10 +654,20 @@ def dismiss(job_id: int):
     return HTMLResponse('<span class="text-slate-500 font-medium">Dismissed</span>')
 
 
-def _visa_ctx(j: dict) -> dict:
-    """The answer form of one Visa / Auth job: its questions, what else blocks it, and why it can't be queued (if so)."""
+def _visa_ctx(j: dict, waiting: dict | None = None) -> dict:
+    """The answer form of one Visa / Auth job: its questions, what else blocks it, and why it can't be queued (if so).
+    `waiting` (visa_queue.pending()): also which other pending jobs ask each question in the identical way."""
     qs = visa_queue.questions(j["id"], j.get("blocker_reason") or "")
+    names = {}
+    if any(q["copied_from"] for q in qs):
+        with db.connect() as c:
+            names = {q["copied_from"]: (c.execute("SELECT company FROM jobs WHERE id=?", (q["copied_from"],)).fetchone() or [None])[0]
+                     for q in qs if q["copied_from"]}
     for q in qs:
+        q["copied_name"] = (names.get(q["copied_from"]) or "another job") if q["copied_from"] else ""
+        same = [t for t in (waiting or {}).get(visa_queue.signature(q), []) if t["job_id"] != j["id"]]
+        q["same"] = [t["company"] for t in same if not t["own"]]
+        q["same_own"] = sum(t["own"] for t in same)
         q["choices"] = [o for o in q["options"] if not claims_unrestricted_work_auth(o)]
         q["hidden"] = [o for o in q["options"] if claims_unrestricted_work_auth(o)]
         if q["kind"] == "checkbox":
@@ -668,7 +679,9 @@ def _visa_ctx(j: dict) -> dict:
 
 @app.post("/jobs/{job_id}/visa-answers", response_class=HTMLResponse)
 async def visa_answers(request: Request, job_id: int):
-    """Save YOUR work-authorization answers for this one job; 'queue' also hands the job back to the applier."""
+    """Save YOUR work-authorization answers for this job. 'queue' also hands it back to the applier. Only for the questions you
+    ticked (copy:<key>), the answer is also saved on the other pending jobs that ask the identical question; 'queue_all'
+    queues those too, each only if nothing else blocks it."""
     form = await request.form()
     with db.connect() as c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -677,17 +690,61 @@ async def visa_answers(request: Request, job_id: int):
     j = dict(row)
     given = {k[2:]: str(v) for k, v in form.items() if k.startswith("q:")}
     err = visa_queue.save(job_id, j["blocker_reason"] or "", given)
-    j["visa"] = _visa_ctx(j)
-    msg = err or "Saved for this job only."
-    if not err and form.get("then") == "queue":
+    then, ticked = form.get("then"), {k[5:] for k in form if k.startswith("copy:")}
+    msg, others = err or "Saved for this job only.", ""
+    if not err and ticked:
+        res = visa_queue.copy_to_pending(job_id, j["blocker_reason"] or "", ticked)
+        msg = "Saved."
+        others = _visa_copied_text(res, _queue_visa_jobs(res["copied"]) if then == "queue_all" else None)
+    elif not err and then == "queue_all":
+        others = "Nothing was copied: tick the questions to copy first."
+    j["visa"] = _visa_ctx(j, visa_queue.pending())
+    if not err and then in ("queue", "queue_all"):
         if j["visa"]["stop"]:
             err = msg = f"Saved, but not queued: this job is {j['visa']['stop']}. Check it yourself."
         elif not j["visa"]["qs"] or any(not q["answer"] for q in j["visa"]["qs"]):
             err = msg = "Saved, but not queued: answer every question first."
         else:
             db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
-            return HTMLResponse('<span class="text-sky-600 font-medium">Saved and queued: Hiko fills in the rest on the next run ✓</span>')
-    return templates.TemplateResponse(request, "_visa_form.html", {"j": j, "msg": msg, "err": bool(err)})
+            return HTMLResponse('<span class="text-sky-600 font-medium">Saved and queued: Hiko fills in the rest on the next run ✓</span>'
+                                + (f'<div class="meta">{escape(others)}</div>' if others else ""))
+    return templates.TemplateResponse(request, "_visa_form.html", {"j": j, "msg": f"{msg} {others}".strip(), "err": bool(err)})
+
+
+def _queue_visa_jobs(ids: set[int]) -> dict[str, int]:
+    """Queue the jobs that just received a copied answer, each only when nothing else holds it. {"queued" or why not: count}"""
+    out: dict[str, int] = {}
+    for i in sorted(ids):
+        with db.connect() as c:
+            row = c.execute("SELECT * FROM jobs WHERE id=? AND status='NEEDS_YOU'", (i,)).fetchone()
+        v = _visa_ctx(dict(row)) if row else None
+        if v is None:
+            why = "no longer in Needs Me"
+        elif v["stop"]:
+            why = v["stop"]
+        elif v["other"]:
+            why = "also blocked by something else"
+        elif not v["qs"] or any(not q["answer"] for q in v["qs"]):
+            why = "other questions unanswered"
+        else:
+            with db.connect() as c:          # only if it is still exactly the job that was checked
+                n = c.execute("UPDATE jobs SET status='ELIGIBLE', blocker_reason=NULL, updated_at=? WHERE id=? AND status='NEEDS_YOU' "
+                              "AND blocker_reason IS ?", (db.now(), i, row["blocker_reason"])).rowcount
+            why = "queued" if n else "no longer in Needs Me"
+        out[why] = out.get(why, 0) + 1
+    return out
+
+
+def _visa_copied_text(res: dict, queued: dict[str, int] | None) -> str:
+    jobs = lambda n: f"{n} other pending job{'' if n == 1 else 's'}"
+    out = f"Copied to {jobs(len(res['copied']))}." if res["copied"] else "Nothing was copied to other jobs."
+    if res["kept"]:
+        out += f" {len(res['kept'])} kept the answer you gave there."
+    if queued is not None and res["copied"]:
+        out += f" Queued {queued.pop('queued', 0)} of them."
+        if queued:
+            out += " Not queued: " + ", ".join(f"{n} {why}" for why, n in queued.items()) + "."
+    return out
 
 
 @app.post("/needs/rerun", response_class=HTMLResponse)
