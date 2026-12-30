@@ -99,6 +99,7 @@ APPROVED_SITES_PATH = DATA_DIR / "approved_sites.json"
 EXCLUDED_COMPANIES = {"TikTok": r"tiktok(?:usds)?|lifeattiktok", "ByteDance": r"bytedance|joinbytedance"}
 SKIP_SITES = {"linkedin": "LinkedIn Easy Apply is not automated (your choice) — apply on LinkedIn manually"}
 CAPTCHA_ASSIST_SECONDS = 60  # visible CAPTCHA -> alert + wait this long for YOU to solve it in the browser, else NEEDS_YOU
+HANDOFF_TIMEOUT_S = 600       # "Solve it now" on the dashboard: how long the window waits for you at each CAPTCHA / sign-in
 APPLY_HEADLESS = True        # fill forms in headless Chrome; jobs that need you go to ONE visible window at the end
 VISIBLE_PASS = False         # never open a visible window: CAPTCHA / bot-check jobs go straight to Needs Me
 VISIBLE_PASS_DELAY_S = 10    # warning (terminal + bell) before that window opens

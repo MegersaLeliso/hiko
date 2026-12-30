@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from playwright.async_api import Page, async_playwright
 
 import db
+import handoff
 import visa_queue
 from exclusions import job_excluded
 from answers import load_profile
@@ -36,6 +37,7 @@ from browser import open_context
 
 JOB_TIMEOUT_S = 480    # one job may never stall a batch (a hung dry-run once ran for an hour)
 from ats import captcha, landing, wizard
+from ats.accounts import ACCOUNT_EXISTS_REASON
 from config import (TAILOR_MODE, APPLY_HEADLESS, APPROVED_SITES_PATH, DAILY_LIVE_CAP, DRY_RUN_PAUSE_SECONDS, LIVE_APPROVED_DEFAULT,
                     MAX_APPLY_PER_RUN, RESUME_PATH, SCREENSHOT_DIR, SKIP_SITES, VISIBLE_ONLY_SITES, VISIBLE_PASS,
                     VISIBLE_PASS_DELAY_S)
@@ -289,6 +291,8 @@ async def _single_page(page, url, ats, profile, log):
     ats = await open_form(page, url, ats)
     await captcha.assist(page, log, kinds=("challenge",), where="opening form")
     hb = await hard_blockers(page)
+    if hb and await handoff.clear_page_wall(page, hb, log):      # you cleared it (hand-off only)
+        hb = await hard_blockers(page)
     if hb:
         raise (NeedsVisible if page.context.__dict__.get("_bot_headless") and "Bot-check" in hb else Blocked)(hb)
     await fill_form(page, profile, log)
@@ -403,17 +407,22 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
                     pass
         else:
             await page.screenshot(path=str(shot), full_page=True)
-            await click_submit(target, submit, log)
+            if not await handoff.before_submit(ctx, target, submit, log):
+                await click_submit(target, submit, log)
             log.append("clicked Submit")
             status = await confirm_submission(target, log, job.get("company", ""))
             # multi-page portals: a Submit can lead to more form pages instead of a confirmation -> keep going
             rounds = 0
             while status != "APPLIED" and ats not in SUPPORTED and rounds < 3 and not page.is_closed() \
+                    and not (handoff.session(ctx) and handoff.session(ctx).waited_after_submit) \
                     and await wizard.has_more_form(page):
                 rounds += 1
                 log.append(f"more form pages after Submit (round {rounds}) — continuing")
                 page, target, submit = await wizard.run(ctx, page, job, profile, ats, log, resume=True)
                 await captcha.assist(page, log, where="before Submit")
+                if handoff.session(ctx) and handoff.session(ctx).waited_after_submit:
+                    log.append(f"{handoff.UNCONFIRMED}: a CAPTCHA came up after it")      # never a second Submit click
+                    break
                 await click_submit(target, submit, log)
                 log.append("clicked Submit")
                 status = await confirm_submission(target, log, job.get("company", ""))
@@ -516,7 +525,7 @@ async def run_applier(ctx, live: bool, job_id: int | None = None, limit: int = M
         profile.pop("_gh_emp_block", None)
         profile.pop("_wd_fallback_exp", None)      # per-job: never carry the fallback job over from the previous application
         try:
-            status, extra = await asyncio.wait_for(apply_one(ctx, job, profile, live), timeout=JOB_TIMEOUT_S)
+            status, extra = await handoff.timed(apply_one(ctx, job, profile, live), ctx, JOB_TIMEOUT_S)
         except asyncio.TimeoutError:
             status, extra = "NEEDS_YOU", {"blocker_reason": f"Job took longer than {JOB_TIMEOUT_S // 60} minutes and was stopped — "
                                                             "check the portal (a draft may be saved; if you see a Submit confirmation, it was sent)"}
@@ -585,6 +594,7 @@ RERUN_SKIP = [
     ("possibly submitted", re.compile(MAYBE_SUBMITTED_RX.pattern + r"|resubmit|not confirmed", re.I)),
     ("closed", re.compile(r"posting (appears )?closed|opportunity is (currently )?not available", re.I)),
     ("locked account", re.compile(r"account (is |has been )?locked|too many (failed |verification |sign-?in )?attempts", re.I)),
+    ("waiting on an existing account", ACCOUNT_EXISTS_REASON),
     ("CAPTCHA", re.compile(r"captcha|bot-check|not a robot", re.I)),
     ("LinkedIn", re.compile(r"^LinkedIn\b", re.I)),
     ("not eligible", re.compile(r"^not eligible", re.I)),
@@ -629,6 +639,9 @@ async def _main(a):
         print("Site types approved for --live:", ", ".join(sorted(approved_sites())))
         return
     async with async_playwright() as pw:
+        if a.handoff:
+            await handoff.run(pw, a.handoff, not a.dry_run, run_applier, open_context)
+            return
         ids = [int(x) for x in a.ids.split(",") if x.strip()] if a.ids else None
         await run_applier_passes(pw, live=not a.dry_run, job_id=a.job, limit=a.limit, ids=ids)
         await sync_email_status(pw, print)
@@ -650,6 +663,7 @@ if __name__ == "__main__":
     mode.add_argument("--live", action="store_true", help="click Submit on clean forms (the default)")
     ap.add_argument("--job", type=int, help="apply to a single job id")
     ap.add_argument("--ids", help="comma-separated job ids to apply to (only these)")
+    ap.add_argument("--handoff", type=int, metavar="ID", help="used by the dashboard's “Solve it now”: visible window, you clear the CAPTCHA / sign-in")
     ap.add_argument("--limit", type=int, default=MAX_APPLY_PER_RUN)
     ap.add_argument("--approve", metavar="SITE", help="approve a site type for --live (e.g. workday, icims, site:careers.ibm.com)")
     ap.add_argument("--approvals", action="store_true", help="list site types approved for --live")

@@ -20,10 +20,12 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 
 import db
+import handoff
 import mail_check
 import visa_queue
 from answers import claims_unrestricted_work_auth
-from applier import approve_site, approved_sites, rerun_skip
+from applier import MAYBE_SUBMITTED_RX, approve_site, approved_sites, rerun_skip
+from ats.accounts import ACCOUNT_EXISTS_REASON, NOT_SIGN_IN_RX
 from ats.wizard import site_key
 from exclusions import job_excluded
 from config import (DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT,
@@ -49,6 +51,12 @@ BLOCKER_KINDS = [   # triage groups; first match wins (the ORDER of this list is
     ("ai", "AI helper failed", re.compile(r"\b(Gemini|Claude|Anthropic)Error\b|AI helper (unavailable|error|returned malformed)", re.I)),
     # before "access": a timed-out locator's call log quotes the sign-in button regex
     ("timeout", "Page timeout / error", re.compile(r"TimeoutError|Timeout \d+ ?ms|timed out|net::ERR_|^Applier error:", re.I)),
+    # not a login or CAPTCHA problem, although the sign-in step reported it (older reasons say "Could not sign in" for these too)
+    ("account", "Account exists", ACCOUNT_EXISTS_REASON),
+    ("resume", "Résumé fit / upload", re.compile(r"^(Could not sign in|Application form on)\b.*(drag and drop|browse your files|drop (your )?files?|"
+                                                 r"upload (a|your) (file|resume|résumé|cv))", re.I | re.S)),
+    ("stall", "Step / Submit stalled", re.compile(r"^Application form on \S+ was not accepted|^Could not sign in\b.*(" + NOT_SIGN_IN_RX.pattern + ")",
+                                                 re.I | re.S)),
     ("access", "Sign-in / CAPTCHA", re.compile(r"captcha|bot-check|robot|sign[- ]?in|log ?in|create an account|portal account|"
                                               r"password|\bMFA\b|multi-factor|security code|verification (code|email)", re.I)),
     ("stall", "Step / Submit stalled", re.compile(r"no Next or Submit|locate the (Submit|Next)|gave up after \d+ form pages|"
@@ -58,7 +66,7 @@ BLOCKER_KINDS = [   # triage groups; first match wins (the ORDER of this list is
     ("question", "Questions", re.compile(r"not covered by profile|question|required (GPA|portfolio|cover letter|middle)", re.I)),
     ("resume", "Résumé fit / upload", re.compile(r"résumé|resume", re.I)),
 ]
-KIND_ORDER = ("visa", "unconfirmed", "question", "ai", "access", "timeout", "stall", "resume", "closed", "other")  # chip order
+KIND_ORDER = ("visa", "unconfirmed", "question", "ai", "access", "account", "timeout", "stall", "resume", "closed", "other")  # chip order
 KIND_LABELS = {k: label for k, label, _ in BLOCKER_KINDS} | {"other": "Other"}
 RISK_KINDS = {"visa": "Visa / Auth — your answer needed", "unconfirmed": "Submit unconfirmed — check before resubmitting"}
 
@@ -391,6 +399,8 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
     if kind == "visa":
         for j in jobs:
             j["visa"] = _visa_ctx(j)
+    if name == "needs":
+        _add_handoffs(jobs)
     approved = approved_sites()
     rvs = _latest_resumes([j["id"] for j in jobs]) if name in ("needs", "applied") else {}
     links = _email_links([j["id"] for j in jobs]) if name == "applied" else {}
@@ -706,7 +716,7 @@ def rerun_needs():
             ids.append(r["id"])
     if not ids:
         return HTMLResponse('<span class="text-amber-600">Nothing to re-run: every Needs Me job is closed, possibly submitted, '
-                            'locked, behind a CAPTCHA, on LinkedIn or not eligible.</span>')
+                            'locked, waiting on an existing account, behind a CAPTCHA, on LinkedIn or not eligible.</span>')
     # rows stay in Needs Me (with their reasons) until the applier actually re-processes them
     mode = get_mode()
     _start([str(ROOT / "applier.py"), "--live" if mode == "live" else "--dry-run", "--ids", ",".join(map(str, ids))],
@@ -714,6 +724,70 @@ def rerun_needs():
     skipped = ", ".join(f"{n} {why}" for why, n in kept.items())
     return HTMLResponse(f'<span class="text-emerald-600">Re-running {len(ids)} job(s) in {"LIVE" if mode == "live" else "dry-run"} mode'
                         f'{f" (left alone: {skipped})" if skipped else ""} — runs headless.</span>')
+
+
+def _handoff_refusal(j: dict) -> str | None:
+    """Why this job gets no "Solve it now", or None. Only sign-in / CAPTCHA jobs, and never one that may have been submitted."""
+    if j["status"] != "NEEDS_YOU" or blocker_kind(j.get("blocker_reason"))[0] != "access" or not j.get("apply_url"):
+        return "This job is not waiting on a sign-in or CAPTCHA."
+    if MAYBE_SUBMITTED_RX.search(f"{j.get('blocker_reason') or ''}\n{j.get('run_log') or ''}"):
+        return "This application may already have been submitted: check the site yourself."
+    return job_excluded(j)
+
+
+def _add_handoffs(jobs: list[dict]):
+    """Jobs in Needs Me: the "Solve it now" button, or the live status of a hand-off that is under way."""
+    handoff.reap()
+    last = handoff.latest()
+    for j in jobs:
+        h = last.get(j["id"])
+        active = h if h and h["state"] in handoff.ACTIVE else None
+        if active or not _handoff_refusal(j):
+            j["handoff"] = {"h": active, "live": get_mode() == "live"}
+
+
+def _handoff_view(request: Request, job_id: int, msg: str = ""):
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None:
+        return HTMLResponse("not found", status_code=404)
+    j, h = dict(row), handoff.latest([job_id]).get(job_id)
+    j["handoff"] = {"h": h, "live": get_mode() == "live", "again": not _handoff_refusal(j)}
+    return templates.TemplateResponse(request, "_handoff.html", {"j": j, "msg": msg})
+
+
+@app.get("/jobs/{job_id}/handoff", response_class=HTMLResponse)
+def handoff_status(request: Request, job_id: int):
+    handoff.reap()
+    return _handoff_view(request, job_id)
+
+
+@app.post("/jobs/{job_id}/handoff", response_class=HTMLResponse)
+def handoff_start(request: Request, job_id: int):
+    """You asked for it: ONE visible window for this job. You clear the CAPTCHA / sign-in, the applier does the rest."""
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None:
+        return HTMLResponse("not found", status_code=404)
+    if (no := _handoff_refusal(dict(row))):
+        return _handoff_view(request, job_id, no)
+    live = get_mode() == "live"
+    if live and db.live_applied_today() >= DAILY_LIVE_CAP:
+        return _handoff_view(request, job_id, f"Today's limit of {DAILY_LIVE_CAP} live applications is reached.")
+    if running() or (hid := handoff.begin(job_id)) is None:
+        return _handoff_view(request, job_id, "Another run is already using the browser. Wait for it to finish, then try again.")
+    if _start([str(ROOT / "applier.py"), "--handoff", str(job_id), "--live" if live else "--dry-run"], capture_stdout=True,
+              banner="=== solve it now: one job, visible window ==="):
+        handoff.set_pid(hid, _proc.pid)
+        return _handoff_view(request, job_id)
+    handoff.move(hid, "failed", "Another run is already using the browser.")
+    return _handoff_view(request, job_id, "Another run is already using the browser. Wait for it to finish, then try again.")
+
+
+@app.post("/jobs/{job_id}/handoff/cancel", response_class=HTMLResponse)
+def handoff_cancel(request: Request, job_id: int):
+    handoff.cancel(job_id)
+    return _handoff_view(request, job_id)
 
 
 @app.post("/run", response_class=HTMLResponse)

@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import handoff
 from ats import captcha, email_verify, icims, landing, oracle, workday
 from ats.accounts import password_auth
 from ats.core import CONFIRM_RX, Blocked, fill_form, hard_blockers, scan
@@ -366,6 +367,15 @@ async def _stuck_details(page, target, nxt, job: dict) -> str:
 
 
 async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: bool = False):
+    """_run; in a hand-off (handoff.py) a sign-in / bot-check wall waits for you, then the application goes on."""
+    while True:
+        try:
+            return await _run(ctx, page, job, profile, ats, log, resume)
+        except Blocked as b:
+            page, resume = await handoff.clear_wall(ctx, page, b, log)      # raises `b` again in every ordinary run
+
+
+async def _run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: bool = False):
     """Drive the portal up to (not including) the final Submit click.
     resume=True continues on the current page (after a Submit that led to more form pages).
     Returns (page, target, submit_locator). Raises Blocked / Handover."""
@@ -381,9 +391,12 @@ async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: 
             page = await landing.open_application(ctx, page, ats, log)
     else:
         state = ctx.__dict__.setdefault("_bot_auth_state", {})
+        if handoff.session(ctx):
+            adapter = state.get("adapter", adapter)      # still on the portal it was handed to: don't press Apply again
 
     last_fp, stuck = None, 0
     for step in range(1, WIZARD_MAX_STEPS + 1):
+        ctx.__dict__["_bot_page"], state["adapter"] = page, adapter
         if SINGLE_PAGE_ATS.search(urlsplit(page.url).netloc):
             raise Handover(page.url)
         if idp_host(page.url):      # identity-provider login page (OneLogin/Okta…): a password wall, never an application step

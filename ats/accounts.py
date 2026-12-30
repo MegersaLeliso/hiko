@@ -6,6 +6,7 @@ Email-verification screens -> the code / link is read from Gmail by ats/email_ve
 import re
 from urllib.parse import urlsplit
 
+import handoff
 from ats import landing
 from ats.core import Blocked
 from secrets_store import portal_password
@@ -14,6 +15,12 @@ VERIFY_RX = re.compile(r"verify your (email|account)|verification (email|link|co
                        r"we('ve| have) sent (you )?(an? )?(email|code|link)|activate your account|enter the code", re.I)
 BAD_LOGIN_RX = re.compile(r"(invalid|incorrect|wrong|unrecognized) (email|user ?name|password|credentials|login)|"
                           r"(email|account|user) (not found|does not exist)|no account", re.I)
+# what the page says after a "failed sign-in" that wasn't one (texts from the Needs Me queue)
+ACCOUNT_EXISTS_RX = re.compile(r"already (been )?(associated|registered|in use|taken|exists?)\b", re.I)
+# the same, as a stored Needs Me reason (never a form question that happens to contain those words)
+ACCOUNT_EXISTS_REASON = re.compile(r"^An account or application already exists|^Could not sign in\b.*" + ACCOUNT_EXISTS_RX.pattern, re.I | re.S)
+NOT_SIGN_IN_RX = re.compile(r"drag and drop|browse your files|drop (your )?files?|upload (a|your) (file|resume|résumé|cv)|"
+                            r"complete all required fields|require a valid input|some errors, please correct|signed in successfully", re.I)
 LOCKED_RX = re.compile(r"account (is |has been )?locked|too many (failed )?attempts", re.I)
 
 
@@ -119,6 +126,17 @@ async def _fill_names(target):
                 break
 
 SIGNIN_FAILED: set[str] = set()      # sites whose sign-in failed 3 times in this run (one applier process)
+ACCOUNT_EXISTS: dict[str, str] = {}  # sites that said "account already exists" in this run -> the reason, for its other jobs
+
+
+def give_up_reason(site: str, said: str) -> str:
+    """Why the password form was given up on: a real sign-in failure, an account you already have, or not a login problem at all."""
+    where, quote = site or "this site", f" (page says: “{said}”)" if said else ""
+    if ACCOUNT_EXISTS_RX.search(said):
+        return f"An account or application already exists on {where} for your email — log in there yourself and finish it{quote}"
+    if NOT_SIGN_IN_RX.search(said):
+        return f"Application form on {where} was not accepted (it also has a password box, but this is not a login problem) — finish it manually{quote}"
+    return f"Could not sign in / create a portal account after 3 tries — apply manually{quote}"
 
 
 async def _page_error(target) -> str:
@@ -138,6 +156,7 @@ async def password_auth(target, email: str, state: dict, log: list) -> bool:
     n = await pws.count()
     if not n:
         return False
+    handoff.refuse_typing(target)
     body = (await target.inner_text("body"))[:5000]
     if LOCKED_RX.search(body):
         raise Blocked("Portal account is locked (too many attempts) — sign in manually")
@@ -146,11 +165,17 @@ async def password_auth(target, email: str, state: dict, log: list) -> bool:
     tries = state.setdefault("auth_tries", 0)
     site = (urlsplit(getattr(target, "url", "") or "").hostname or "").lower()
     if tries >= 3:
-        if site:
+        said = await _page_error(target)
+        if not (ACCOUNT_EXISTS_RX.search(said) or NOT_SIGN_IN_RX.search(said)) and (m := BAD_LOGIN_RX.search(body)):
+            said = m.group(0)
+        why = give_up_reason(site, said)
+        if site and why.startswith("Could not sign in"):
             SIGNIN_FAILED.add(site)
-        said = m.group(0) if (m := BAD_LOGIN_RX.search(body)) else await _page_error(target)
-        raise Blocked("Could not sign in / create a portal account after 3 tries — apply manually"
-                      + (f" (page says: “{said}”)" if said else ""))
+        elif site and ACCOUNT_EXISTS_RX.search(said):
+            ACCOUNT_EXISTS[site] = why
+        raise Blocked(why)
+    if site in ACCOUNT_EXISTS:
+        raise Blocked(ACCOUNT_EXISTS[site])
     if site in SIGNIN_FAILED:
         raise Blocked(f"Sign-in to {site} already failed 3 times in this run — not tried again, so the account doesn't get "
                       "locked. Check that you have an account there with Hiko's portal password, then re-run")

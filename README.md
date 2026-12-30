@@ -163,7 +163,7 @@ résumé "⋯" menu on the dashboard.
 If none of these gives a required field a safe answer, the job stops and goes to Needs Me with the exact
 question. Save the answer as an approved rule, then press **Retry**.
 
-**↻ Re-run all** leaves alone jobs that are closed, possibly submitted, behind a CAPTCHA, on a locked account, on
+**↻ Re-run all** leaves alone jobs that are closed, possibly submitted, behind a CAPTCHA, on a locked or already existing account, on
 LinkedIn or not eligible, and says how many of each it skipped.
 
 **Excluded companies** (`EXCLUDED_COMPANIES` in `config.py`) are never applied to: new listings go straight to Filtered
@@ -212,7 +212,10 @@ overlaps another bot process.
 
 **Guardrails:**
 * Headless by default (`APPLY_HEADLESS`), with no visible windows (`VISIBLE_PASS = False`).
-* CAPTCHAs are never solved.
+* CAPTCHAs are never solved by Hiko. **Solve it now** on a Sign-in / CAPTCHA job opens one visible Chrome window for that job:
+  you clear the CAPTCHA, login or MFA step, Hiko notices and fills in the rest in the current Dry-run / Live mode (`handoff.py`).
+  It waits `HANDOFF_TIMEOUT_S` (10 minutes) per step, can be cancelled, and is never offered for a possibly submitted job.
+  No other run opens a window.
 * Portal passwords live in the macOS Keychain.
 * The Gemini key for the AI helper is read from `GEMINI_API_KEY`, else the Keychain
   (`security add-generic-password -U -s hiko-gemini-api-key -a hiko -w`). The dashboard runs under launchd, which
