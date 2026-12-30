@@ -6,6 +6,7 @@ shared Keychain password) -> My Information -> My Experience -> Application Ques
 """
 import re
 
+import handoff
 from ats import landing
 from ats.core import Blocked
 from ats.google_sso import SSO_DOWN_KEY, find_google_button, google_sign_in
@@ -73,6 +74,7 @@ async def handle_auth(ctx, page, target, profile, log) -> bool:
         await google_sign_in(ctx, page, email, log)
         return True
 
+    handoff.refuse_typing(page)
     pw = need_password(email)
     creating = await page.locator(f"{A('verifyPassword')}:visible").count() > 0
     errors = " ".join(await page.locator(f"{A('errorMessage')}:visible, [role=alert]:visible").all_inner_texts())

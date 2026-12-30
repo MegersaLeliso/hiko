@@ -181,6 +181,21 @@ CREATE TABLE IF NOT EXISTS digest_reported (     -- (job, outcome) pairs already
 );
 """
 
+HANDOFF_SCHEMA = """
+CREATE TABLE IF NOT EXISTS handoffs (            -- "Solve it now": you clear a CAPTCHA / sign-in, the applier resumes (handoff.py)
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id     INTEGER NOT NULL,
+    state      TEXT NOT NULL,                     -- starting | waiting | solved | resuming | done | timed_out | cancelled | failed
+    detail     TEXT,
+    pid        INTEGER,                           -- the applier process (dead pid = crashed)
+    submitted  INTEGER DEFAULT 0,                 -- 1 = Submit was about to be clicked: never retried on its own
+    deadline   TEXT,                              -- waiting: until when
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_handoffs_active ON handoffs((1)) WHERE state IN ('starting','waiting','solved','resuming');
+"""
+
 
 VISA_ANSWERS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS visa_answers (        -- work-authorization questions per job and YOUR answers (visa_queue.py)
@@ -214,6 +229,7 @@ def init_db():
         c.executescript(VISA_ANSWERS_SCHEMA)
         c.executescript(QUESTION_ANSWERS_SCHEMA)
         c.executescript(DIGEST_SCHEMA)
+        c.executescript(HANDOFF_SCHEMA)
         c.executescript(RESUME_SCHEMA)
         c.executescript(SOURCE_RUNS_SCHEMA)
         have_d = {r[1] for r in c.execute("PRAGMA table_info(digest_runs)")}

@@ -13,7 +13,7 @@
   <div class="flex items-center gap-2">
     <span id="rerun-msg" class="text-sm"></span>
     <button hx-post="/needs/rerun" hx-target="#rerun-msg"
-            hx-confirm="Run the applier again on Needs Me jobs now? Closed, possibly submitted, locked-account, CAPTCHA, LinkedIn and not-eligible jobs are left alone."
+            hx-confirm="Run the applier again on Needs Me jobs now? Closed, possibly submitted, locked- or existing-account, CAPTCHA, LinkedIn and not-eligible jobs are left alone."
             class="btn btn-sm">↻ Re-run all</button>
   </div>
 </div>
@@ -92,6 +92,7 @@
             {% if j.run_log %}<pre class="logpre">{{ j.run_log }}</pre>{% endif %}
           </details>
           {% else %}{{ raw | blocker_html }}{% endif %}
+          {% if j.handoff %}{% include "_handoff.html" %}{% endif %}
         </td>
         <td id="act-{{ j.id }}" class="acts">
           <div class="actions">

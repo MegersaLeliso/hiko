@@ -2,10 +2,12 @@
 
 The bot never tries to solve CAPTCHAs and never waits for one. When an hCaptcha / reCAPTCHA / Turnstile challenge is
 visible it raises Blocked("CAPTCHA required — apply manually") at once: the job goes to Needs Me, the run moves on.
+Only in a hand-off you started on the dashboard (handoff.py) does it wait for YOU to solve it in the open window.
 """
 import re
 import sys
 
+import handoff
 from ats.core import Blocked
 
 CAPTCHA_REASON = "CAPTCHA required — apply manually"
@@ -55,14 +57,20 @@ async def _token_present(page) -> bool:
 
 
 async def assist(page, log: list, kinds=("challenge", "checkbox"), where: str = "") -> bool:
-    """If a CAPTCHA is showing, wait for the human to solve it. Returns True if one was solved, False if none.
-    Raises Blocked(CAPTCHA_REASON) as soon as an unsolved CAPTCHA is showing."""
+    """False if no CAPTCHA is showing. Raises Blocked(CAPTCHA_REASON) as soon as an unsolved one is; in a hand-off it waits for
+    you instead and returns True once you solved it."""
     found = await find_captcha(page, kinds)
     if not found:
         return False
     name, kind = found
     if kind == "checkbox" and await _token_present(page):
         return False  # already solved
+    if (s := handoff.session(page)):
+        async def gone():
+            now = await find_captcha(page, kinds)
+            return now is None or (now[1] == "checkbox" and await _token_present(page))
+        await s.wait(page, "captcha", f"CAPTCHA required ({name})", gone, log)
+        return True
     # never wait for a human and never open a window: the job goes to Needs Me and the run moves on
     log.append(f"captcha {name} {kind} shown{' (' + where + ')' if where else ''} — CAPTCHA required, apply manually")
     raise Blocked(CAPTCHA_REASON)
