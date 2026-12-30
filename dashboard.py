@@ -630,8 +630,23 @@ def approve(site: str = Form(...)):
     return HTMLResponse(f'<span class="text-emerald-600 font-medium">“{site}” approved for live ✓</span>')
 
 
+def _in_handoff(job_id: int) -> bool:
+    """A "Solve it now" window is working on this job: its result would overwrite any status set here meanwhile."""
+    active = lambda: (handoff.latest([job_id]).get(job_id) or {}).get("state") in handoff.ACTIVE
+    if not active():
+        return False
+    handoff.reap()                  # a dead one doesn't hold the job
+    return active()
+
+
+def _refuse_in_handoff(job_id: int):
+    return HTMLResponse('<span class="text-amber-600">“Solve it now” is working on this job. Cancel it or let it finish first.</span>') if _in_handoff(job_id) else None
+
+
 @app.post("/jobs/{job_id}/mark-applied", response_class=HTMLResponse)
 def mark_applied(job_id: int):
+    if (no := _refuse_in_handoff(job_id)):
+        return no
     db.update_job(job_id, status="MANUALLY_APPLIED", applied_at=db.now())
     return HTMLResponse('<span class="text-emerald-600 font-medium">Marked applied ✓</span>')
 
@@ -645,7 +660,7 @@ def _refuse_excluded(job_id: int):
 @app.post("/jobs/{job_id}/retry", response_class=HTMLResponse)
 def retry(job_id: int):
     """After you fixed the blocker (verified an email, stored the Keychain password, ...): queue it for the applier again."""
-    if (no := _refuse_excluded(job_id)):
+    if (no := _refuse_excluded(job_id) or _refuse_in_handoff(job_id)):
         return no
     db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
     return HTMLResponse('<span class="text-sky-600 font-medium">Queued for next run ✓</span>')
@@ -666,6 +681,8 @@ def restore(job_id: int):
 @app.post("/jobs/{job_id}/dismiss", response_class=HTMLResponse)
 def dismiss(job_id: int):
     """Not worth applying / not eligible: hide it from Needs Me (kept in the DB)."""
+    if (no := _refuse_in_handoff(job_id)):
+        return no
     db.update_job(job_id, status="DISMISSED")
     return HTMLResponse('<span class="text-slate-500 font-medium">Dismissed</span>')
 
@@ -715,6 +732,8 @@ async def visa_answers(request: Request, job_id: int):
     elif not err and then == "queue_all":
         others = "Nothing was copied: tick the questions to copy first."
     j["visa"] = _visa_ctx(j, visa_queue.pending())
+    if _in_handoff(job_id):
+        j["visa"]["stop"] = "open in “Solve it now”"
     if not err and then in ("queue", "queue_all"):
         if j["visa"]["stop"]:
             err = msg = f"Saved, but not queued: this job is {j['visa']['stop']}. Check it yourself."
@@ -790,6 +809,8 @@ async def question_answers(request: Request, job_id: int):
     everywhere = {str(k) for k in form.getlist("all")}
     err = question_queue.save(job_id, j["blocker_reason"] or "", given, everywhere)
     a = j["ask"] = _question_ctx(j)
+    if _in_handoff(job_id):
+        a["stop"] = "open in “Solve it now”"
     msg = err or ("Saved. Reused wherever this exact question comes up." if any(given.get(k) for k in everywhere) else "Saved for this job only.")
     if not err and form.get("then") == "queue":
         if a["stop"]:

@@ -3,6 +3,7 @@
   {% for q in j.ask.qs %}
   <fieldset class="visa-q">
     <legend>{{ q.label }}</legend>
+    {% if q.cut %}<div class="meta text-amber-600">This text may be cut off here. Read the full wording on the form before you answer.</div>{% endif %}
     {% if q.section and q.section|lower not in q.label|lower %}<div class="meta">Under “{{ q.section }}” on the form</div>{% endif %}
     {% if q.refused %}<div class="meta">{{ q.refused }}</div>
     {% else %}

@@ -11,6 +11,7 @@ import json
 import re
 
 import db
+from visa_queue import _CUT_LABEL
 
 BOX, CHOICE, MULTI, TEXT = "box", "choice", "multi", "text"
 _FAMILY = {"checkbox": BOX, "select": CHOICE, "radio": CHOICE, "combobox": CHOICE, "yesno": CHOICE, "checkbox_group": MULTI,
@@ -34,7 +35,10 @@ _RESTRICTED = re.compile(
     r"\bi-?9\b|e-?verify|\bu\.?s\.? person|export[- ]?(control|licen|administration|compliance|regulation|restrict)|\bitar\b|(?-i:\bEAR\b)|"
     r"(work|employment)[- ](authori[sz]|permit|eligib)|authori[sz]ation (to work|for employment)|"
     r"(authori[sz]ed|eligible|eligibility|entitled|permitted|allowed|legally able|right|authority) (to|for) (\w+ )?(live and )?(work|be employed|employment)|"
-    r"(legally|lawfully) (live and )?(work|employ|authori)|country of (birth|origin)", re.I)
+    r"(legally|lawfully) (live and )?(work|employ|authori|accept|remain|reside)|country of (birth|origin)|"
+    r"\b(legal|residency|residence|resident|work) status\b|\b(u\.?s\.?|united states|american|dual|foreign) nationals?\b|protected individual|"
+    r"green[- ]card|work(ing)? papers|\bpetition|\b(e-3|o-1|l-1|h-4)\b|international student|paperwork\b.*\bwork\b|work for any\b.*\bemployer|"
+    r"(remain|stay) in the (u\.?s|united states|country)|accept employment in|\biran\b.*\b(north korea|syria|cuba)|\bcuba\b.*\biran\b", re.I)
 _SECRET = re.compile(r"social security|\bssn\b|password|passport (no|num)|bank account|routing number|credit card|driver'?s licen[cs]e (no|num)", re.I)
 # only means something next to another question, or on its own form: never reused elsewhere
 _NO_REUSE = re.compile(r"\b(above|below|previous (question|answer|response))\b|^\W*if (yes|no|so|not|other|applicable|you)\b|"
@@ -194,9 +198,14 @@ def parse(blocker: str | None) -> list[dict]:
     return [q for q in out.values() if q["label"].strip()]
 
 
+def cut(label: str) -> bool:
+    """The label is exactly as long as ats/formscan.js keeps: the form's own text probably goes on."""
+    return len(label or "") in _CUT_LABEL
+
+
 def questions(job_id: int, blocker: str | None, saved: dict | None = None) -> list[dict]:
     """This job's questions, each with `answer` (yours for this job), `reused` (a reusable answer that applies), `refused`
-    (why it can't be answered here) and `no_reuse` (why its answer can't be reused)."""
+    (why it can't be answered here), `no_reuse` (why its answer can't be reused) and `cut` (the text shown may be incomplete)."""
     found = {question_key(q["label"]): q for q in parse(blocker)}
     with db.connect() as c:
         for r in c.execute("SELECT * FROM question_answers WHERE job_id=? ORDER BY rowid", (job_id,)):
@@ -209,7 +218,7 @@ def questions(job_id: int, blocker: str | None, saved: dict | None = None) -> li
         if q["answer"] and (q["refused"] or not _valid(q["answer"], family(q["kind"]), q["options"])):
             q["answer"] = None                       # the form's real options turned out not to include it: it needs a new one
         hit = None if q["answer"] or q["refused"] else _find(reuse, q["label"], q["kind"], q["options"])
-        out.append({**q, "key": key, "family": family(q["kind"]), "reused": hit[0] if hit else None,
+        out.append({**q, "key": key, "family": family(q["kind"]), "reused": hit[0] if hit else None, "cut": cut(q["label"]),
                     "no_reuse": reuse_refused(q["label"], q["kind"], q["options"])})
     return out
 
