@@ -362,6 +362,7 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
     url = job["apply_url"]
     ats = detect_ats(url)
     status, extra = "NEEDS_YOU", {}
+    clicking = False                     # the Submit click has started: an error from here on may be after a real submission
     vid = None
     ctx.__dict__["_bot_uploaded"] = set()        # per-job: files uploaded so far (never re-upload on later passes)
     try:
@@ -409,6 +410,7 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
         else:
             await page.screenshot(path=str(shot), full_page=True)
             if not await handoff.before_submit(ctx, target, submit, log):
+                clicking = True
                 await click_submit(target, submit, log)
             log.append("clicked Submit")
             status = await confirm_submission(target, log, job.get("company", ""))
@@ -441,7 +443,10 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
             log.append(f"BLOCKED: {b}")
             status = "NEEDS_YOU"
     except Exception as e:
-        extra["blocker_reason"] = f"Applier error: {type(e).__name__}: {str(e)[:200]}"
+        why = f"{type(e).__name__}: {str(e)[:200]}"
+        # from the Submit click on, the form may have been sent: say so, so that no re-run sends it twice
+        extra["blocker_reason"] = (f"Error after the Submit click — application NOT confirmed (check manually, do NOT resubmit): {why}"
+                                   if clicking or "clicked Submit" in log else f"Applier error: {why}")
         log.append(extra["blocker_reason"])
         log.append("full error: " + " ".join(str(e).split())[-600:])
         import traceback

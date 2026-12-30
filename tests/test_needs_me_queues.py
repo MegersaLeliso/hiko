@@ -290,6 +290,34 @@ async def browser_checks():
         states, sent, h, j = await flow(50, form(CHECKBOX, BOXES, RADIO, q_text("t", TEAM)), solve)
         ok(states == ["waiting", "done"] and sent == [[True, False, "Infra"]] and j["status"] == "APPLIED" and j["blocker_reason"] is None, f"you solve it: your saved answers are used and it is sent once ({len(sent)}, {j['status']})")
         ok(dashboard._handoff_refusal(job(50)) and applier.rerun_skip(None, j["run_log"]) == "possibly submitted", "…and it is never offered or re-run again")
+
+        # ---- the form was sent, then the click step itself failed: never queued for a second submission
+        real = applier.click_submit
+
+        async def sent_then_error(target, submit, log):
+            await real(target, submit, log)
+            await target.wait_for_timeout(300)
+            raise RuntimeError("connection closed")
+        applier.click_submit = sent_then_error
+        add(60, "", status="ELIGIBLE")
+        add(61, CAPTCHA)
+        runs = [("ordinary run", 60, await attempt(60, form()))]
+        _, sent, h, _ = await flow(61, form(CHECKBOX), solve)
+        runs.append(("hand-off", 61, sent))
+        applier.click_submit = real
+        for name, i, sent in runs:
+            j = job(i)
+            ok(len(sent) == 1 and j["status"] == "NEEDS_YOU" and applier.rerun_skip(j["blocker_reason"], j["run_log"]) == "possibly submitted"
+               and applier.rerun_skip(j["blocker_reason"]) == "possibly submitted" and dashboard.blocker_kind(j["blocker_reason"])[0] == "unconfirmed" and dashboard._handoff_refusal(j),
+               f"{name}: sent, then an error: marked not confirmed, never re-run ({(j['blocker_reason'] or '')[:70]})")
+        # an error before Submit is still an ordinary error, free to re-run
+        async def broken(*_):
+            raise RuntimeError("no page")
+        run, applier.wizard.run = applier.wizard.run, broken
+        add(62, "", status="ELIGIBLE")
+        sent = await attempt(62, form())
+        applier.wizard.run = run
+        ok(not sent and job(62)["blocker_reason"].startswith("Applier error") and applier.rerun_skip(job(62)["blocker_reason"], job(62)["run_log"]) is None, "an error before Submit: still re-run")
         await b.close()
 
 asyncio.run(browser_checks())
