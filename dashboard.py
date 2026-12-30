@@ -21,6 +21,7 @@ from markupsafe import Markup, escape
 
 import db
 import mail_check
+import question_queue
 import visa_queue
 from answers import claims_unrestricted_work_auth
 from applier import approve_site, approved_sites, rerun_skip
@@ -391,6 +392,10 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
     if kind == "visa":
         for j in jobs:
             j["visa"] = _visa_ctx(j)
+    if kind in QUESTION_KINDS:
+        saved = question_queue.answers_for(0)            # reusable answers, read once for the whole list
+        for j in jobs:
+            j["ask"] = _question_ctx(j, saved)
     approved = approved_sites()
     rvs = _latest_resumes([j["id"] for j in jobs]) if name in ("needs", "applied") else {}
     links = _email_links([j["id"] for j in jobs]) if name == "applied" else {}
@@ -405,6 +410,7 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
         "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(), "kinds": kinds,
         "kind": kind, "total": total, "shown_of": shown_of, "risk_kinds": RISK_KINDS,
+        "reusable": question_queue.reusable() if name == "needs" and kind == "question" else [],
         **(_invites_ctx(q, outcome, source) if name == "applied" else {"untracked": [], "ignore_rules": []})})
 
 
@@ -688,6 +694,58 @@ async def visa_answers(request: Request, job_id: int):
             db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
             return HTMLResponse('<span class="text-sky-600 font-medium">Saved and queued: Hiko fills in the rest on the next run ✓</span>')
     return templates.TemplateResponse(request, "_visa_form.html", {"j": j, "msg": msg, "err": bool(err)})
+
+
+QUESTION_KINDS = ("question", "ai", "visa")      # groups whose jobs can also hold ordinary questions
+
+
+def _question_ctx(j: dict, saved: dict | None = None) -> dict:
+    """The answer form of one job's ordinary questions: what else blocks it, and why it can't be queued (if so)."""
+    blocker = j.get("blocker_reason") or ""
+    qs = question_queue.questions(j["id"], blocker, saved)
+    return {"qs": qs, "visa": sum(not q["answer"] for q in visa_queue.questions(j["id"], blocker)),
+            "other": sum(1 for r in blocker.split(" | ") if r.strip() and not visa_queue.parse(r) and not question_queue.parse(r)) if qs else 0,
+            "stop": "at an excluded company" if job_excluded(j) else rerun_skip(blocker, j.get("run_log"))}
+
+
+@app.post("/jobs/{job_id}/question-answers", response_class=HTMLResponse)
+async def question_answers(request: Request, job_id: int):
+    """Save YOUR answers to this job's questions ('all' = also reuse them); 'queue' also hands the job back to the applier."""
+    form = await request.form()
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None or row["status"] != "NEEDS_YOU":
+        return HTMLResponse('<span class="text-amber-600">This job is no longer in Needs Me — reload the page.</span>')
+    j = dict(row)
+    # every shown question is named in "k": one whose choices are all unticked sends nothing else
+    keys = dict.fromkeys([str(k) for k in form.getlist("k")] + [k[2:] for k in form if k.startswith("q:")])
+    given = {k: "\n".join(str(v) for v in form.getlist(f"q:{k}")) for k in keys}
+    everywhere = {str(k) for k in form.getlist("all")}
+    err = question_queue.save(job_id, j["blocker_reason"] or "", given, everywhere)
+    a = j["ask"] = _question_ctx(j)
+    msg = err or ("Saved. Reused wherever this exact question comes up." if any(given.get(k) for k in everywhere) else "Saved for this job only.")
+    if not err and form.get("then") == "queue":
+        if a["stop"]:
+            err = msg = f"Saved, but not queued: this job is {a['stop']}. Check it yourself."
+        elif a["visa"]:
+            err = msg = "Saved, but not queued: its Visa / Auth questions still need your answers."
+        elif any(q["refused"] for q in a["qs"]):
+            err = msg = "Saved, but not queued: one question can't be answered from here. Finish this application yourself."
+        elif not a["qs"] or any(not (q["answer"] or q["reused"]) for q in a["qs"]):
+            err = msg = "Saved, but not queued: answer every question first."
+        elif any(q["family"] == question_queue.BOX and (q["answer"] or q["reused"]) == question_queue.NO for q in a["qs"]):
+            err = msg = "Saved, but not queued: the form requires a box you left unticked."
+        else:
+            db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
+            return HTMLResponse('<span class="text-sky-600 font-medium">Saved and queued: Hiko fills in the rest on the next run ✓</span>')
+    return templates.TemplateResponse(request, "_question_form.html", {"j": j, "ask_msg": msg, "ask_err": bool(err)})
+
+
+@app.post("/questions/forget", response_class=HTMLResponse)
+def forget_answer(request: Request, reuse_id: int = Form(...), q: str = Form(""), source: str = Form("")):
+    """Delete one reusable answer, then show the Questions group again."""
+    question_queue.forget(reuse_id)
+    return partial_tab(request, "needs", q=q, source=source, kind="question")
 
 
 @app.post("/needs/rerun", response_class=HTMLResponse)

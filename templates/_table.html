@@ -39,6 +39,15 @@
 {% if tab == 'needs' and kind == 'visa' and jobs %}
 <div class="meta mb-2">Answer these yourself. Each answer is used only for that question on that job; Hiko never suggests one or reuses it elsewhere, and fills in the rest of the form.</div>
 {% endif %}
+{% if reusable %}
+<details class="more mb-2"><summary><span class="more-link">Answers you reuse everywhere ({{ reusable|length }})</span></summary>
+  {% for r in reusable %}
+  <div class="rule">{{ r.label }}: <strong>{{ ('ticked' if r.answer == 'Yes' else 'left unticked') if r.kind == 'checkbox' else r.answer | replace('\n', '; ') }}</strong>
+    <button class="btn btn-sm" hx-post="/questions/forget" hx-target="#tab-body" hx-include="#search,#source" hx-vals='{{ {"reuse_id": r.id} | tojson }}'
+            title="Stop reusing this answer; answers saved for single jobs stay">Delete</button></div>
+  {% endfor %}
+</details>
+{% endif %}
 {% if tab == 'needs' and shown_of > jobs|length %}
 <div class="meta mb-2">Showing the newest {{ jobs|length }} of {{ shown_of }}{% if kind %} in this group{% endif %}: pick a group or search to see the rest.</div>
 {% endif %}
@@ -75,6 +84,7 @@
           {% else %}<span class="badge badge-kind kind-{{ bk[0] }} mb-1">{{ bk[1] }}</span>{% endif %}
           {% set raw = j.blocker_reason or '' %}{% set head = raw | blocker_headline %}
           {% if j.visa and j.visa.qs %}{% include "_visa_form.html" %}{% endif %}
+          {% if j.ask and j.ask.qs %}{% include "_question_form.html" %}{% endif %}
           {% if head != raw or raw|length > 160 or ' | ' in raw or j.run_log %}
           <details class="more">
             <summary>{% if j.visa and j.visa.qs %}<span class="more-link">full reason and run log</span>{% else %}<div class="clamp">{{ head | blocker_html }}</div><span class="more-link">more</span>{% endif %}</summary>

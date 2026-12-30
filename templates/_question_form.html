@@ -1,0 +1,43 @@
+{# Your own answers to one job's required questions. Nothing is pre-selected; swapped in place on save. #}
+<form id="question-{{ j.id }}" class="visa qform" hx-post="/jobs/{{ j.id }}/question-answers" hx-target="this" hx-swap="outerHTML">
+  {% for q in j.ask.qs %}
+  <fieldset class="visa-q">
+    <legend>{{ q.label }}</legend>
+    {% if q.section and q.section|lower not in q.label|lower %}<div class="meta">Under “{{ q.section }}” on the form</div>{% endif %}
+    {% if q.refused %}<div class="meta">{{ q.refused }}</div>
+    {% else %}
+      <input type="hidden" name="k" value="{{ q.key }}">
+      {% if q.family == 'box' %}
+        <label><input type="radio" name="q:{{ q.key }}" value="Yes" {{ 'checked' if q.answer == 'Yes' }}> Tick this box</label>
+        <label><input type="radio" name="q:{{ q.key }}" value="No" {{ 'checked' if q.answer == 'No' }}> Leave it unticked (the form requires it, so the job stays here)</label>
+      {% elif q.options and (q.family == 'multi' or q.options|length <= 6) %}
+        {% set picked = (q.answer or '').lower().split('\n') %}
+        {% for o in q.options %}
+        <label><input type="{{ 'checkbox' if q.family == 'multi' else 'radio' }}" name="q:{{ q.key }}" value="{{ o }}" {{ 'checked' if o|lower in picked }}> {{ o }}</label>
+        {% endfor %}
+      {% elif q.options %}
+        <select name="q:{{ q.key }}" class="search" aria-label="{{ q.label }}">
+          <option value="">Choose your answer</option>
+          {% for o in q.options %}<option {{ 'selected' if q.answer and q.answer|lower == o|lower }}>{{ o }}</option>{% endfor %}
+        </select>
+      {% else %}
+        <textarea name="q:{{ q.key }}" rows="{{ 1 if q.kind in ('text', 'combobox') else 2 }}" maxlength="4000" class="search" aria-label="{{ q.label }}"
+                  placeholder="Type your answer">{{ q.answer or '' }}</textarea>
+        {% if q.kind == 'combobox' %}<div class="meta">This is a drop-down. If your text isn't exactly one of its options, the job comes back here with the options listed.</div>
+        {% elif not q.kind %}<div class="meta">Hiko didn't record what kind of field this is. If it has options, type yours exactly as it reads; for a checkbox, type Yes to tick it.</div>{% endif %}
+      {% endif %}
+      {% if q.reused %}<div class="meta">Without an answer here, Hiko uses your reusable answer: “{{ q.reused | replace('\n', '; ') }}”</div>{% endif %}
+      {% if q.no_reuse %}<div class="meta">{{ q.no_reuse }}</div>
+      {% else %}<label class="meta"><input type="checkbox" name="all" value="{{ q.key }}"> Reuse this answer for this exact question everywhere</label>{% endif %}
+    {% endif %}
+  </fieldset>
+  {% endfor %}
+  {% if j.ask.visa %}<div class="meta">This job also has {{ j.ask.visa }} Visa / Auth question{{ 's' if j.ask.visa > 1 }} to answer before it can be queued.</div>{% endif %}
+  {% if j.ask.other %}<div class="meta">Also blocked by {{ j.ask.other }} other item{{ 's' if j.ask.other > 1 }}: this job can come back to Needs Me after your answers.</div>{% endif %}
+  <div class="flex flex-wrap items-center gap-2 mt-1">
+    <button type="submit" class="btn btn-sm">Save</button>
+    {% if j.ask.stop %}<span class="meta">Can't be queued: {{ j.ask.stop }}</span>
+    {% else %}<button type="submit" name="then" value="queue" class="btn btn-sm btn-primary" title="The next run fills in the rest and, in live mode, submits it">Save and queue</button>{% endif %}
+    {% if ask_msg %}<span class="text-sm {{ 'text-amber-600' if ask_err else 'text-emerald-600' }}" role="status">{{ ask_msg }}</span>{% endif %}
+  </div>
+</form>
