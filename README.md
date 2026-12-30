@@ -163,7 +163,14 @@ résumé "⋯" menu on the dashboard.
 3. A guarded prediction for a few low-risk questions.
 
 If none of these gives a required field a safe answer, the job stops and goes to Needs Me with the exact
-question. Save the answer as an approved rule, then press **Retry**.
+question. Answer it there (Needs Me → Questions) and press **Save and queue**, or save it as an approved rule and press **Retry**.
+
+**Your saved answers (`question_queue.py`)** come after the rules and predictions and before the AI helper:
+* Required checkboxes and consents show their full text; Hiko ticks one only after you choose "Tick this box".
+* An answer belongs to that job unless you choose "Reuse this answer for this exact question everywhere". It is then used only where
+  the text, the kind of field and the options are all the same. An answer saved on the job itself wins.
+* The Questions group lists your reusable answers, with a Delete button for each.
+* Work-authorization, visa, citizenship and export-control questions are refused here, and so are ID numbers and passwords.
 
 **↻ Re-run all** leaves alone jobs that are closed, possibly submitted, behind a CAPTCHA, on a locked account, on
 LinkedIn or not eligible, and says how many of each it skipped.

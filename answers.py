@@ -672,6 +672,12 @@ def common_rules(f, p, label, L, kind, req, choice):
 
 
 def resolve(f: dict, p: dict) -> Answer:
+    """The rules' answer; a question they can't settle gets the answer you saved for it, if any (question_queue.py)."""
+    import question_queue
+    return question_queue.settle(f, p, _resolve(f, p))
+
+
+def _resolve(f: dict, p: dict) -> Answer:
     label = (f.get("label") or "").strip()
     L = label.lower().replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     kind = f["kind"]
@@ -689,6 +695,10 @@ def resolve(f: dict, p: dict) -> Answer:
             guess = _predict(f, p, label, L, kind, choice)
             if guess is not None:
                 return guess
+            import question_queue
+            mine = question_queue.answer(f, p)       # your own saved answer goes before the AI helper
+            if mine is not None:
+                return mine
             ai = _ai_answer(f, p, choice)
             if isinstance(ai, Answer):
                 return ai

@@ -192,6 +192,18 @@ CREATE TABLE IF NOT EXISTS visa_answers (        -- work-authorization questions
 """
 
 
+QUESTION_ANSWERS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS question_answers (    -- other required questions per job and YOUR answers (question_queue.py)
+  job_id INTEGER NOT NULL, qkey TEXT NOT NULL, label TEXT NOT NULL, kind TEXT, options TEXT, section TEXT,
+  answer TEXT, seen_at TEXT, answered_at TEXT, PRIMARY KEY (job_id, qkey)
+);
+CREATE TABLE IF NOT EXISTS question_reuse (      -- answers you chose to reuse: same text + kind of field + option set
+  id INTEGER PRIMARY KEY AUTOINCREMENT, qkey TEXT NOT NULL, family TEXT NOT NULL, optkey TEXT NOT NULL, label TEXT NOT NULL,
+  kind TEXT, options TEXT, answer TEXT NOT NULL, saved_at TEXT NOT NULL, UNIQUE (qkey, family, optkey)
+);
+"""
+
+
 def init_db():
     with connect() as c:
         c.executescript(SCHEMA)
@@ -200,6 +212,7 @@ def init_db():
         c.executescript(INVITE_IGNORE_SCHEMA)
         c.executescript(AI_ANSWER_SCHEMA)
         c.executescript(VISA_ANSWERS_SCHEMA)
+        c.executescript(QUESTION_ANSWERS_SCHEMA)
         c.executescript(DIGEST_SCHEMA)
         c.executescript(RESUME_SCHEMA)
         c.executescript(SOURCE_RUNS_SCHEMA)
