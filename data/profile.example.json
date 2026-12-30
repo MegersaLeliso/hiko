@@ -41,7 +41,7 @@
     "expected_graduation_month": "May",
     "expected_graduation_year": "2030",
     "gpa": null,
-    "gpa_note": "First-semester freshman; leave GPA blank unless required, otherwise enter 0.0 or N/A",
+    "gpa_note": "null = no GPA yet (required GPA boxes get N/A). Once you have one, set it here for forms and in candidate.json (education.gpa) for the résumé: both must match",
     "sat_score": "REPLACE_ME",
     "relevant_coursework": [
       "REPLACE_ME",
