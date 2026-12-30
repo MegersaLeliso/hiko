@@ -71,11 +71,28 @@ def gpa_problem(p: dict) -> str | None:
     return None
 
 
+def gpa_text(f: dict, p: dict) -> str:
+    """How to write the GPA in this box: "4.0" where only a number fits or the form states the scale, else "4.0/4.0"."""
+    num, _, scale = re.sub(r"\s+", "", str(p["education"]["gpa"])).partition("/")
+    scale = scale or re.sub(r"\s+", "", str(p.get("_resume_gpa") or "")).partition("/")[2]
+    number_only = f.get("inputType") == "number" or f.get("numeric") or f.get("gpaScale") or \
+        re.search(r"scale|out of|/\s*\d|\d\.\d|numbers? only|numeric|decimal|overall result", f.get("label") or "", re.I)   # last: Workday
+    return num if number_only or not scale else f"{num}/{scale}"
+
+
+def _same_gpa(value, p: dict) -> bool:
+    try:
+        have = parse_gpa(value)
+    except ValueError:
+        return False
+    return bool(have) and have[0] == parse_gpa(p["education"]["gpa"])[0]
+
+
 # wordings that still ask for the student's own current GPA, removed before looking for signs of some other GPA
 _OWN_GPA = (r"\bunder[- ]?graduate\b|\bif you have (one|a gpa)\b|"
             r"\bif you are (currently )?(enrolled|a student|attending)\b( in)?( or have (recently )?graduated from\b)?")
 _OTHER_GPA = (r"high school|secondary|major|transfer|previous|prior|\b(post-?)?graduate\b|master|minimum|at least|above|below|"
-              r"\bif (you|your|below|under|less)\b|\bwhy\b|explain|describe|discuss|weighted|percent|%|\bact\b|\bsat\b")
+              r"\bif (you|your|below|under|less)\b|\bwhy\b|explain|describe|discuss|weighted|percent|%|\bcomments?\b|options above|or (higher|greater|better|more)|\bact\b|\bsat\b")
 
 
 SMS_RX = (r"\bsms\b|\bmms\b|text (me|message|alert|notification|update|reminder)s?|text(ing)? (updates|alerts|notifications)|"
@@ -1041,7 +1058,8 @@ def resolve(f: dict, p: dict) -> Answer:
             other = _has(_OTHER_GPA, re.sub(_OWN_GPA, " ", L)) or \
                 (_has(r"scale|out of|/\s*\d", L) and not _has(r"(?<![\d.])4(\.0+)?(?![\d.]*\d)", L))
             if kind in ("text", "textarea") and not other:
-                return Answer("text", str(edu["gpa"]), note="college GPA (profile)")
+                stale = bool(f.get("value")) and not _same_gpa(f["value"], p)      # e.g. "N/A" in a draft saved before you had one
+                return Answer("text", gpa_text(f, p), note="college GPA (profile)", extra={"override_prefill": True} if stale else {})
             return Answer("block", f"Required GPA field needs your answer: “{label}”") if req else Answer("skip", "GPA left blank")
         if req and kind in ("text", "textarea") and f.get("inputType") not in ("number",):
             return Answer("text", "N/A", note="first-semester freshman, no GPA yet (profile gpa_note)")

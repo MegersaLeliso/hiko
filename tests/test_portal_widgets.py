@@ -142,6 +142,23 @@ async def browser_checks():
         ok(await core.hard_blockers(page) == "Posting appears closed", "Greenhouse “no longer open” page -> closed")
         await page.set_content("<p>www.coinbase.com</p><p>Performing security verification</p>")
         ok((await core.hard_blockers(page) or "").startswith("Bot-check"), "Cloudflare “Performing security verification” -> bot check")
+
+        # ---- GPA boxes: the form decides between 4.0 and 4.0/4.0, and an old saved N/A is replaced
+        p = copy.deepcopy(BASE)
+        p["education"]["gpa"], p["_resume_gpa"], p["_job"] = "4.0", "4.0/4.0", {"company": "Acme", "title": "Intern", "source": ""}
+        box = lambda attrs="", label="GPA": f'<form><div class="field"><label for="g">{label} *</label><input id="g" required {attrs}></div>%s</form>'
+        scale = '<div class="field"><label for="s">GPA scale</label><select id="s"><option value="">Select</option><option>4.0</option><option>5.0</option></select></div>'
+        rating = '<div class="field"><label for="r">Your Python skill on a scale of 1-5</label><input id="r"></div>'
+        for name, html, want in (("plain text box", box() % "", "4.0/4.0"), ("number box", box('type="number" step="0.01"') % "", "4.0"),
+                                 ("decimal keypad", box('inputmode="decimal"') % "", "4.0"), ("5 characters at most", box('maxlength="5"') % "", "4.0"),
+                                 ("sample answer 3.50", box('placeholder="3.50"') % "", "4.0"), ("separate scale list", box() % scale, "4.0"),
+                                 ("an unrelated rating scale", box() % rating, "4.0/4.0"), ("saved N/A", box('value="N/A"') % "", "4.0/4.0"),
+                                 ("Workday, saved N/A", box('value="N/A"', "Overall Result (GPA)") % "", "4.0"), ("already 4.0", box('value="4.0"') % "", "4.0")):
+            await page.set_content(html)
+            log = []
+            await core.fill_form(page, copy.deepcopy(p), log)
+            got = await page.input_value("#g")
+            ok(got == want, f"GPA, {name}: {got!r}")
         await b.close()
 
 
