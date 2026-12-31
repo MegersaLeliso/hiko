@@ -896,7 +896,7 @@ def _handoff_ctx(h: dict | None) -> dict:
             "v": f"{h['id']}.{h['state']}.{h['submitted'] or 0}.{h['updated_at']}"}
 
 
-def _handoff_view(request: Request, job_id: int, msg: str = "", ask: bool = False, v: str = ""):
+def _handoff_view(request: Request, job_id: int, msg: str = "", v: str = ""):
     with db.connect() as c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
@@ -905,7 +905,7 @@ def _handoff_view(request: Request, job_id: int, msg: str = "", ask: bool = Fals
     j["handoff"] = {**_handoff_ctx(h), "again": not _handoff_refusal(j)}
     if v and v == j["handoff"].get("v"):
         return Response(status_code=204)                 # nothing new: the card (and the focus on its buttons) stays as it is
-    r = templates.TemplateResponse(request, "_handoff.html", {"j": j, "msg": msg, "ask": ask})
+    r = templates.TemplateResponse(request, "_handoff.html", {"j": j, "msg": msg})
     if request.method == "POST":
         r.headers["HX-Trigger-After-Settle"] = "handoff-changed"      # the bar at the top of the page looks at once
     return r
@@ -937,9 +937,10 @@ def handoff_status(request: Request, job_id: int, v: str = ""):
 
 
 @app.post("/jobs/{job_id}/handoff", response_class=HTMLResponse)
-def handoff_start(request: Request, job_id: int, ok: str = Form("")):
+def handoff_start(request: Request, job_id: int, mode: str = Form("")):
     """You asked for it: ONE visible window for this job. You clear the CAPTCHA / sign-in, the applier does the rest.
-    In Live mode nothing opens until you accepted the warning on the page (ok=live), however the request got here."""
+    One click starts it. `mode` is the mode the button showed: a page that still said Dry-run (or an old page, which says nothing)
+    can never start a Live hand-off."""
     with db.connect() as c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
@@ -952,8 +953,8 @@ def handoff_start(request: Request, job_id: int, ok: str = Form("")):
     busy = "Another run is already using the browser. Wait for it to finish, then try again."
     if running():
         return _handoff_view(request, job_id, busy)
-    if live and ok != "live":
-        return _handoff_view(request, job_id, ask=True)
+    if live and mode != "live":
+        return _handoff_view(request, job_id, "Hiko is in Live mode now, so this submits the application. Nothing was started: press “Solve it now” again to go ahead.")
     if (hid := handoff.begin(job_id)) is None:
         return _handoff_view(request, job_id, busy)
     if _start([str(ROOT / "applier.py"), "--handoff", str(job_id), "--live" if live else "--dry-run"], capture_stdout=True,

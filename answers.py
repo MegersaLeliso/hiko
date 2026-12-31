@@ -209,7 +209,7 @@ def _your_answer(f, p, label, what, opts, choice, hit):
 
 # ---------------------------------------------------------------- weekly hours / earliest start: U.S. summer internships only
 _START = (r"availab\w* to start|when (can|could|would) you (start|begin)|\bearliest\b[^?]{0,40}\b(start|begin)|"
-          r"(available|desired|preferred|anticipated|internship|target|ideal|expected) (internship )?start\b|start availability|availability (date|to start)")
+          r"(available|desired|preferred|anticipated|internship|target|ideal|expected) (internship )?start\b|start availability|availability (date|to start)|^date available$|^available (start )?date$")
 _HOURS = r"\bhours?\b[^?]{0,60}\bweek|\bfull[- ]time hours"
 _HOW_MANY_HOURS = r"(how many|number of|what|maximum|total) [^?]{0,30}hours\b"
 _NOT_THIS_SCHEDULE = r"semester|school|academic|\bfall\b|\bspring\b|\bwinter\b|graduat|degree|class(es)?\b|current(ly)? (work|job|employ)|previous|coursework|credit|study"
@@ -266,6 +266,15 @@ def _uni(edu):
     full = edu["university"].strip()
     short = full.split()[0]
     return _rx(full), _rx(short), short
+
+
+EEO_DECLINE = [r"decline", r"prefer not", r"(don'?t|do not|not) (wish|want) to", r"choose not", r"not to (say|share|disclose|answer|identify)"]
+
+
+def _eeo(p, key):
+    """The profile's voluntary self-ID answer: ("decline" | "" (not configured) | "set", its text)."""
+    v = str((p.get("eeo_demographics") or {}).get(key) or "").strip()
+    return ("" if not v else "decline" if _has("|".join(EEO_DECLINE), v) else "set"), v
 
 
 def _gender_prefs(p):
@@ -817,7 +826,7 @@ def _resolve(f: dict, p: dict) -> Answer:
             not _has(r"android|ios|swift|kotlin|mobile|game|unity|unreal|hardware|robot|embedded|machine learning|\bml\b|model|challeng|impact|why|learn", L):
         return Answer("text", p["standard_answers"]["proud_project"], note="approved proud_project answer")
     if av and _has(r"availab\w* to start|when (can|could|would) you (start|begin)|\bearliest\b[^?]{0,40}\b(start|begin)|"
-                   r"(available|desired|preferred|anticipated|internship) start|start availability|availability (date|to start)", L):
+                   r"(available|desired|preferred|anticipated|internship) start|start availability|availability (date|to start)|^date available$|^available (start )?date$", L):
         if f.get("inputType") == "date":
             return Answer("text", av["start_date_iso"])
         if choice:
@@ -1123,24 +1132,39 @@ def _resolve(f: dict, p: dict) -> Answer:
             return Answer("text", f"{y}-05")
         return text_or_choice(f"{m} {y}", [rf"{m}\s*{y}", rf"{m}\W.{{0,8}}{y}", rf"\b{y}\b", later], query=y)
 
-    # ---------------- EEO
+    # ---------------- EEO: voluntary self-ID, answered with what the profile says. "Decline…" picks the form's decline option,
+    # an empty setting leaves it blank (a required one goes to Needs Me): never a guess
+    def eeo_answer(key, prefs, query, **kw):
+        how, text = _eeo(p, key)
+        if not choice:
+            return optional_skip()
+        if not how:
+            import question_queue
+            return (question_queue.answer(f, p) or Answer("block", f"Required question not covered by profile: “{label}”")) if req else Answer("skip", "not set in the profile")
+        return Answer("choice", EEO_DECLINE, query="decline", **kw) if how == "decline" else Answer("choice", prefs(text), query=query, **kw)
+
     if _has(r"gender|\bsex\b", L) and not _has(r"orientation|transgender|identi(ty|fy).*trans|pronoun", L):
-        return Answer("choice", _gender_prefs(p), query=p["eeo_demographics"]["gender"]) if choice else optional_skip()
+        return eeo_answer("gender", lambda _: _gender_prefs(p), eeo.get("gender"))
     if _has(r"hispanic|latin[oax]", L) or (_has(r"ethnic origin|^ethnicity$", L) and any(re.search(r"hispanic", o, re.I) for o in f.get("options", []))
                                           and len(f.get("options", [])) <= 3):
-        return Answer("choice", [r"^\s*no\b", r"not hispanic"], query="No") if choice else optional_skip()
+        yes = _has(r"^\s*(yes|hispanic|latin)", _eeo(p, "hispanic_or_latino")[1])
+        return eeo_answer("hispanic_or_latino", lambda _: [r"^\s*yes\b", r"^\s*(i am )?hispanic"] if yes else [r"^\s*no\b", r"not hispanic"], "Yes" if yes else "No")
     if _has(r"\brace\b|ethnicity|racial", L):
-        return Answer("choice", [re.escape(eeo["race_ethnicity"]), r"black"], query="Black") if choice else optional_skip()
+        black = _has(r"black|african", _eeo(p, "race_ethnicity")[1])
+        return eeo_answer("race_ethnicity", lambda t: [re.escape(t), *([r"black"] if black else [])], "Black" if black else eeo.get("race_ethnicity"))
     if _has(r"veteran", L):
         # anchored at the start: an unanchored "not a protected veteran" also matched "I identify as a Veteran, just not
         # a Protected Veteran" / "Veteran but Not a Protected Veteran", which claim veteran status (fixed 2026-11-30)
-        return Answer("choice", [r"^\s*(no,?\s*)?i am not a veteran\b", r"^\s*not a veteran\b",      # user confirmed 2026-11-30: not a veteran
-                                 r"^\s*(no,?\s*)?i am not a protected veteran\b", r"^\s*not a protected veteran\b", r"^\s*no\b(?!.*\bidentify as a veteran)",
-                                 r"(decline|do not wish|don'?t wish|prefer not|choose not) to (self[- ]?)?(identify|answer|disclose)"],
-                      query="not a protected", extra={"override_prefill": True}) if choice else optional_skip()
+        not_vet = [r"^\s*(no,?\s*)?i am not a veteran\b", r"^\s*not a veteran\b",      # user confirmed 2026-11-30: not a veteran
+                   r"^\s*(no,?\s*)?i am not a protected veteran\b", r"^\s*not a protected veteran\b", r"^\s*no\b(?!.*\bidentify as a veteran)",
+                   r"(decline|do not wish|don'?t wish|prefer not|choose not) to (self[- ]?)?(identify|answer|disclose)"]
+        is_not = _has(r"^\s*no\b|\bnot\b", _eeo(p, "veteran_status")[1])
+        return eeo_answer("veteran_status", lambda t: not_vet if is_not else [rf"^\s*{re.escape(t)}\s*$"], "not a protected" if is_not else eeo.get("veteran_status"),
+                          extra={"override_prefill": True})
     if _has(r"disabilit|^please check one of the boxes below|^are ?you ?disabled$", L):      # OFCCP CC-305 self-ID form
-        return Answer("choice", [r"^\s*no,? i (do not|don'?t) have a disability", r"^\s*i (do not|don'?t) have a disability",
-                                 r"^\s*no\b"], query="No") if choice else optional_skip()
+        yes = _has(r"^\s*yes\b|^\s*i have\b", _eeo(p, "disability_status")[1])
+        return eeo_answer("disability_status", lambda _: [r"^\s*yes\b"] if yes else
+                          [r"^\s*no,? i (do not|don'?t) have a disability", r"^\s*i (do not|don'?t) have a disability", r"^\s*no\b"], "Yes" if yes else "No")
     if _has(r"sexual orientation|transgender|pronoun|lgbt", L):
         if req and choice:
             return Answer("choice", DECLINE)

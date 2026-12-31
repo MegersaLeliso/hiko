@@ -288,3 +288,5 @@ summary:focus-visible, .seg button:focus-visible, .btn-ghost:focus-visible { out
 .ho-bar.ok { background: var(--ok-soft); border-color: var(--ok); }
 .ho-bar.warn { background: var(--surface); border-color: var(--warn); }
 .ho-what { flex: 1 1 22rem; min-width: 0; }
+.ho-tag { margin-left: .4rem; font-size: .75rem; font-weight: 600; color: #6b7280; white-space: nowrap; }
+.ho-tag.live { color: #be123c; }

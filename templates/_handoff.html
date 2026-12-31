@@ -13,20 +13,13 @@
   <div class="meta">{% if ho.live %}<b class="ho-live">Live mode:</b> Hiko submits this application at the end.{% else %}Dry-run: nothing is submitted.{% endif %}</div>
   <div class="ho-acts">{% include "_handoff_buttons.html" %}</div>
 </div>
-{% elif ask %}
-<div class="ho-card ho-ask" role="group" aria-label="Live mode warning">
-  <div role="status"><b class="ho-live">Live mode: this SUBMITS the application.</b> Hiko opens its own Chrome window and fills the form up to the CAPTCHA or sign-in. You finish that step, then Hiko fills in the rest and submits it.</div>
-  <div class="ho-acts">
-    <button hx-post="/jobs/{{ j.id }}/handoff" hx-vals='{"ok": "live"}' hx-target="#handoff-{{ j.id }}" hx-swap="outerHTML" class="btn btn-sm btn-live">Open Chrome, then submit</button>
-    <button hx-get="/jobs/{{ j.id }}/handoff" hx-target="#handoff-{{ j.id }}" hx-swap="outerHTML" class="btn btn-sm">Not now</button>
-  </div>
-</div>
 {% else %}
   {% if msg %}<div class="text-amber-600" role="status">{{ msg }}</div>
   {% elif h %}<div class="{{ 'text-emerald-600' if h.state == 'done' else 'text-amber-600' }}" role="status">{{ h.detail }}</div>{% endif %}
   {% if ho.again is not defined or ho.again %}
-  <button hx-post="/jobs/{{ j.id }}/handoff" hx-target="#handoff-{{ j.id }}" hx-swap="outerHTML" class="btn btn-sm"
-          title="{{ 'Shows the Live-mode warning first' if ho.live else 'Dry-run: opens Chrome for this job; nothing is submitted' }}">Solve it now</button>
+  <button hx-post="/jobs/{{ j.id }}/handoff" hx-vals='{"mode": "{{ 'live' if ho.live else 'dry' }}"}' hx-target="#handoff-{{ j.id }}" hx-swap="outerHTML" hx-disabled-elt="this" class="btn btn-sm"
+          title="{{ 'Live mode: opens Chrome, fills the form, waits for you at the CAPTCHA or sign-in, then SUBMITS the application' if ho.live else 'Dry-run: opens Chrome for this job; nothing is submitted' }}">Solve it now</button>
+  <span class="ho-tag {{ 'live' if ho.live }}">{{ 'Live: submits' if ho.live else 'Dry-run' }}</span>
   {% endif %}
 {% endif %}
 </div>

@@ -375,6 +375,15 @@ async def run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: 
             page, resume = await handoff.clear_wall(ctx, page, b, log)      # raises `b` again in every ordinary run
 
 
+async def _is_application(target) -> bool:
+    """The application form itself: not a login, an "enter your e-mail" gate or a search page (their CAPTCHA comes first)."""
+    if await target.locator("input[type=password]:visible").count():
+        return False
+    fields = await scan(target)
+    return len(fields) >= 3 and any(f["kind"] == "file" or re.search(r"\b(first|last|full|legal|given|family) ?name\b|^name\b|resume|résumé", f["label"], re.I)
+                                    for f in fields)
+
+
 async def _run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume: bool = False):
     """Drive the portal up to (not including) the final Submit click.
     resume=True continues on the current page (after a Submit that led to more form pages).
@@ -383,8 +392,8 @@ async def _run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume:
     adapter = {"workday": workday, "icims": icims, "oracle": oracle}.get(ats)
     if not resume:
         state = ctx.__dict__["_bot_auth_state"] = {}  # per-job sign-in attempt counters
-        await page.goto(job["apply_url"], wait_until="domcontentloaded")
-        await settle(page, 2500)
+        await handoff.goto(page, job["apply_url"])
+        await landing.first_load(page, settle(page, 2500))
         if adapter:
             page = await adapter.start(ctx, page, log)
         else:  # Eightfold, Avature, company sites: cookies -> one Apply click -> wait for the form
@@ -414,7 +423,9 @@ async def _run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume:
         for fr in page.frames[1:]:  # company page embedding a Greenhouse / Lever / Ashby form
             if re.search(r"greenhouse\.io/embed/job_app|jobs\.lever\.co/[^/]+/[0-9a-f-]{36}|jobs\.ashbyhq\.com/[^/]+/[0-9a-f-]{36}", fr.url):
                 raise Handover(fr.url)
-        await captcha.assist(page, log, where=f"step {step}")   # CAPTCHA -> Needs Me at once
+        # CAPTCHA -> Needs Me at once. Hand-off: an "I'm not a robot" box on the application form waits until the form is filled
+        fill_first = handoff.session(ctx) is not None and await _is_application(await (adapter.form_target(page) if adapter else icims.form_target(page)))
+        await captcha.assist(page, log, kinds=("challenge",) if fill_first else ("challenge", "checkbox"), where=f"step {step}")
         target = await (adapter.form_target(page) if adapter else icims.form_target(page))
         body = (await target.inner_text("body"))[:6000]
         hb = await hard_blockers(target, allow_login=True)
@@ -510,6 +521,10 @@ async def _run(ctx, page, job: dict, profile: dict, ats: str, log: list, resume:
             raise Blocked("Requires an online assessment (“Take Assessment”) — take it yourself, then finish the application")
         nxt = await (adapter.next_button(target) if adapter and hasattr(adapter, "next_button") else _visible_button(target, NEXT_RX))
         submit = await (adapter.submit_button(target) if adapter and hasattr(adapter, "submit_button") else _visible_button(target, SUBMIT_RX))
+        if fill_first and (nxt or not submit) and await captcha.assist(page, log, where=f"step {step}, form filled"):
+            # solved: look at the page again (you may have pressed a button yourself). On the last page apply_one() waits, next to Submit
+            await handoff.check_not_sent(target, log)
+            continue
         if submit and nxt and re.search(r"ukg\.net|ultipro\.com", page.url) and \
                 re.match(r"^\s*save (and|&) continue", (await nxt.inner_text()).strip(), re.I) and \
                 re.match(r"^\s*submit\b", (await submit.inner_text()).strip(), re.I):

@@ -36,6 +36,7 @@ POLL_S = 1.0
 SETTLE_S = 3.0            # the wall must stay gone this long (logins hop through several pages)
 START_GRACE_S = 60        # a hand-off whose process never reported in is dead after this
 UNCONFIRMED = "Submit was clicked during a hand-off — application NOT confirmed (check manually, do NOT resubmit)"
+ANSWERS_FIRST_RX = re.compile(r"^(Required question not covered|Work-authorization question|Visa sponsorship question)", re.I)
 SIGN_IN_NEEDED = "Sign-in needed — finish it in the open Chrome window"
 # reasons raised by the sign-in code (ats/accounts, wizard, workday, google_sso, email_verify) that a person can clear
 SIGN_IN_RX = re.compile(
@@ -227,6 +228,42 @@ def refuse_typing(target) -> None:
         raise Blocked(SIGN_IN_NEEDED)
 
 
+async def load_while(page, url: str, work):
+    """Hand-off: the job's page loads while `work` (building the résumé) runs. Returns work's result."""
+    if session(page) is None:
+        return await work
+    load = asyncio.ensure_future(page.goto(url, wait_until="domcontentloaded"))
+    try:
+        result = await work
+        try:
+            await load
+            page.__dict__["_bot_opened"] = url
+        except Exception:
+            pass                      # goto() below opens it again and reports what is wrong
+        return result
+    finally:
+        if not load.done():
+            load.cancel()
+        await asyncio.gather(load, return_exceptions=True)
+
+
+async def goto(page, url: str) -> None:
+    """Open the job's page, unless load_while() just did."""
+    if page.__dict__.pop("_bot_opened", None) != url:
+        await page.goto(url, wait_until="domcontentloaded")
+
+
+async def check_not_sent(target, log: list) -> None:
+    """After a CAPTCHA on a filled page: did you press the site's own Submit? Then this job must never be sent again."""
+    s = session(target)
+    if CONFIRM_RX.search(await target.inner_text("body")):
+        with db.connect() as c:
+            c.execute("UPDATE handoffs SET submitted=1 WHERE id=?", (s.id,))
+        s.submitted = True
+        log.append("handoff the page says the application was sent while you had the window")
+        raise Stopped(f"{UNCONFIRMED}: it looks like you submitted it yourself in the window")
+
+
 async def _sign_in_showing(ctx) -> bool:
     """A login, MFA or identity-provider page in any tab / pop-up."""
     from ats.google_sso import idp_host
@@ -304,6 +341,23 @@ async def clear_wall(ctx, page, blocked: Blocked, log: list):
     return page, bool(in_form)
 
 
+WATCH_JS = """e => {
+  const w = e.ownerDocument.defaultView, d = e.ownerDocument;
+  const sent = () => {      // with the CAPTCHA box still empty the site refuses it: that was not a submission
+    const t = [...d.querySelectorAll("[name='g-recaptcha-response'], [name='h-captcha-response'], [name='cf-turnstile-response']")];
+    if (!t.length || t.some(x => (x.value || '').length > 20)) w.__hikoYouSubmitted = true;
+  };
+  e.addEventListener('click', sent, true);
+  if (e.form) e.form.addEventListener('submit', sent, true);
+}"""
+
+
+async def watch_submit(ctx, submit) -> None:
+    """The filled form is about to wait for you at its CAPTCHA: notice it if you press the site's own Submit."""
+    if session(ctx):
+        await submit.evaluate(WATCH_JS)
+
+
 async def before_submit(ctx, target, submit, log: list) -> bool:
     """Right before the Submit click. True = you already submitted it in the window: don't click. The job is marked "not
     confirmed" first, so a crash or cancel from here on can never lead to a second submission."""
@@ -318,10 +372,12 @@ async def before_submit(ctx, target, submit, log: list) -> bool:
         raise s.stopped("Sign-in / CAPTCHA step", "you cancelled the hand-off")
     s.submitted = True
     try:
-        done = CONFIRM_RX.search(await target.inner_text("body")) and not await submit.is_visible()
+        done = await target.evaluate("() => !!window.__hikoYouSubmitted") or \
+            (CONFIRM_RX.search(await target.inner_text("body")) and not await submit.is_visible())
     except Exception:
         done = False
     if done:
+        s.waited_after_submit = True          # from here on Hiko only looks for the confirmation: no further Submit click of its own
         log.append("handoff you already submitted it in the window — not clicking Submit")
     return bool(done)
 
@@ -380,6 +436,8 @@ async def run(pw, job_id: int, live: bool, run_applier, open_context, log=print)
         elif j["status"] == "DRY_RUN_READY":
             db.update_job(job_id, blocker_reason=None)
             move(h["id"], "done", "Form filled, not submitted: it is under Applied as “Ready”.")
+        elif get(h["id"])["state"] == "starting" and ANSWERS_FIRST_RX.search(why):
+            move(h["id"], "done", f"Stopped before the CAPTCHA: the form has questions only you can answer. Answer them here, then try again: {why[:200]}")
         elif get(h["id"])["state"] == "resuming" and j["status"] == "NEEDS_YOU":
             move(h["id"], "done", f"Your part worked, but the application still needs you: {why[:200]}")
         else:

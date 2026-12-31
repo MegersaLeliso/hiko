@@ -225,9 +225,16 @@ overlaps another bot process.
   you clear the CAPTCHA, login or MFA step, Hiko notices and fills in the rest in the current Dry-run / Live mode (`handoff.py`).
   It waits `HANDOFF_TIMEOUT_S` (10 minutes) per step, can be cancelled, and is never offered for a possibly submitted job.
   No other run opens a window.
-  * **On the dashboard:** no browser pop-up. In Live mode the job's card first warns that this submits, and the server opens nothing until
-    you accept that. The card, and a bar above the lists on every tab, then show the step, the elapsed time and Cancel. "I've finished
-    it: resume" is for when Hiko doesn't notice by itself; a CAPTCHA that is still there is not skipped.
+  * **On the dashboard:** one click starts it. The button says whether it is Live ("Live: submits") or Dry-run; a page that still showed
+    Dry-run can't start a Live hand-off. The card, and a bar above the lists on every tab, show the step, the elapsed time and Cancel.
+    "I've finished it: resume" is for when Hiko doesn't notice by itself; a CAPTCHA that is still there is not skipped.
+  * **Filled first, then you:** on an application form Hiko fills everything it can (profile, résumé, saved answers, voluntary self-ID) and
+    only then scrolls to the CAPTCHA and waits. It never clicks anything in the CAPTCHA. If the form has a question only you can answer, it
+    stops before the CAPTCHA and says so. If you press the site's Submit yourself, Hiko doesn't press it again. Dry-run stops at the filled form.
+  * **Voluntary self-ID:** `eeo_demographics` in `data/profile.json`. "Decline to answer" picks the form's decline option; an empty value
+    leaves the question blank (a required one goes to Needs Me).
+  * **Chrome is not kept open between jobs.** It starts in about a second; an open one would lock the profile, and the next scheduled run
+    needs it. Sign-ins and cookies are kept in the profile. The page loads while the résumé is being built.
   * **Separate window:** the job opens as a tab in Hiko's own Chrome (Playwright `launch_persistent_context` on `browser_session`), never in
     the window that shows the dashboard. That one belongs to another Chrome process and profile, which Playwright can't join: Chrome
     refuses remote debugging (CDP) on your everyday profile. The dashboard isn't opened inside Hiko's window either, because the
