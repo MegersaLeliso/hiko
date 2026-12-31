@@ -12,6 +12,7 @@ from browser import human_pause
 from config import LIVE_CONFIRM_TIMEOUT_S
 
 FORMSCAN_JS = (Path(__file__).parent / "formscan.js").read_text()
+GPA_SCALE_RX = re.compile(r"\b(gpa|grade point average|grading)\b.{0,20}\bscale\b(?!\s*\))|\bscale\b.{0,20}\b(gpa|grade point|grading)\b|\bmax(imum)? (possible )?gpa\b", re.I)
 CONFIRM_RX = re.compile(
     r"thank(s| you)[^.]{0,30}for (applying|your (application|interest))|application (has been |was )?(submitted|received)|"
     r"we('ve| have) received your application|successfully (submitted|applied)", re.I)
@@ -40,7 +41,11 @@ async def hard_blockers(page: Page, allow_login: bool = False) -> str | None:
 
 # ------------------------------------------------------------------------- fill
 async def scan(page: Page) -> list[dict]:
-    return await page.evaluate(FORMSCAN_JS)
+    fields = await page.evaluate(FORMSCAN_JS)
+    if any(GPA_SCALE_RX.search(f["label"]) for f in fields):      # the scale is its own question: the GPA box takes the number only
+        for f in fields:
+            f["gpaScale"] = True
+    return fields
 
 
 async def _combobox_options(page: Page, el):

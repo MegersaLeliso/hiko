@@ -100,6 +100,60 @@ for lab in ("High School GPA", "Major GPA", "GPA (5.0 scale)", "GPA out of 100",
     expect(G(lab, req=False), p, "skip")
 expect(G("Is your cumulative GPA 3.0 or higher?", "radio", options=YN), p, "block")
 expect(G("GPA range", "select", options=["3.0-3.49", "3.5-4.0"]), p, "block")
+# the student's own GPA in other words (first two seen on real forms), and look-alikes that are not
+for lab in ("If you are currently enrolled in or have graduated from a university within the past 24 months, what is your current or final GPA?",
+            "What is your most current GPA? (If recently graduated, provide your GPA at graduation)",
+            "GPA (if you have one)", "Enter your GPA if you have one", "Under-graduate GPA", "Under graduate GPA"):
+    expect(G(lab), p, "text", contains="4.0")
+for lab in ("What is your GPA as a percentage?", "GPA (%)", "Unweighted GPA", "Weighted GPA", "Graduate GPA", "Post-graduate GPA", "Postgraduate GPA",
+            "If you have a master's degree, GPA", "If you have a second degree, GPA", "Please specify the GPA scale:"):
+    expect(G(lab), p, "block")
+# a placeholder is not a GPA; something unreadable is never reported as "no GPA"
+for v in (None, "", "0.0", "0", 0, "0.0/4.0", "N/A", "REPLACE_ME"):
+    p = prof(); p["education"]["gpa"] = v
+    expect(G("GPA"), p, "text", contains="N/A")
+    expect({**G("GPA"), "required": False}, p, "skip")
+for v in ("3.9 cumulative", "39", "4.5/4.0"):
+    p = prof(); p["education"]["gpa"] = v
+    expect(G("GPA"), p, "block")
+# the résumé's GPA (candidate.json) and the form's (profile.json) must agree
+for mine, resume, action in (("3.9", "3.9/4.0", "text"), ("3.90", 3.9, "text"), ("3.9", "", "text"), ("3.9", None, "text"), ("3.9", "3.8/4.0", "block"),
+                             (None, "3.9/4.0", "block"), ("0.0", "3.9", "block"), ("3.9/4.0", "3.9/5.0", "block")):
+    p = prof(); p["education"]["gpa"], p["_resume_gpa"] = mine, resume
+    expect(G("GPA"), p, action)
+    if action == "block":
+        expect({**G("GPA"), "required": False}, p, "skip")
+# 4.0 and 4.0/4.0, stored either way, are a real GPA: never blocked. Number-only or fixed-scale boxes get 4.0, plain text boxes 4.0/4.0
+for mine, resume in (("4.0", "4.0/4.0"), ("4.0/4.0", "4.0/4.0"), ("4.0/4.0", None), ("4.0/4.0", ""), (4.0, "4.0/4.0"), ("4.0", None)):
+    p = prof(); p["education"]["gpa"], p["_resume_gpa"] = mine, resume
+    if answers.gpa_problem(p) or answers.parse_gpa(mine)[0] != 4:
+        fails += 1; print("FAIL real GPA refused:", mine, resume)
+    free = "4.0" if (mine, resume) == ("4.0", None) else "4.0/4.0"       # no scale stored anywhere: never invented
+    for f, want in ([(G(l), free) for l in ("GPA", "What is your current GPA?", "Cumulative GPA:", "GPA (if you have one)")] +
+                    [(G("GPA", "textarea"), free), ({**G("GPA"), "required": False}, free)] +
+                    [(G(l), "4.0") for l in ("GPA (on a 4.0 scale)", "GPA (out of 4)", "GPA /4.0", "GPA (e.g. 3.5)", "GPA (numbers only)", "Overall Result (GPA)")] +
+                    [(G("GPA") | x, "4.0") for x in ({"inputType": "number"}, {"numeric": True}, {"gpaScale": True})]):
+        a = answers.resolve(f, p)
+        if (a.action, a.value) != ("text", want):
+            fails += 1; print("FAIL", mine, resume, f["label"], "->", a.action, a.value, "want", want)
+    for lab in ("What is your GPA as a percentage?", "GPA (%)", "GPA (5.0 scale)", "GPA out of 100", "Do you have a cumulative GPA of 3.0 or higher?"):
+        expect(G(lab), p, "block")
+    expect({**G("Optional Comments on GPA", "textarea"), "required": False}, p, "skip")
+    for old, fix in (("N/A", True), ("0.0", True), ("3.1", True), ("4.0", False), ("4.0/4.0", False), ("4", False)):   # saved drafts
+        if bool(answers.resolve(G("GPA") | {"value": old}, p).extra.get("override_prefill")) != fix:
+            fails += 1; print("FAIL prefilled", old, "should be", "corrected" if fix else "kept")
+# load_profile reads the résumé's GPA, and works without a readable candidate.json
+import answers as _a, tempfile as _t
+from pathlib import Path as _P
+_d, _keep = _P(_t.mkdtemp()), (_a.PROFILE_PATH, _a.CANDIDATE_PATH)
+_a.PROFILE_PATH, _a.CANDIDATE_PATH = _d / "profile.json", _d / "candidate.json"
+_a.PROFILE_PATH.write_text('{"education": {"gpa": "3.9"}}')
+assert _a.load_profile()["_resume_gpa"] is None
+_a.CANDIDATE_PATH.write_text("not json")
+assert _a.load_profile()["_resume_gpa"] is None
+_a.CANDIDATE_PATH.write_text('{"education": {"gpa": "3.8/4.0"}}')
+assert "different GPAs" in _a.gpa_problem(_a.load_profile())
+_a.PROFILE_PATH, _a.CANDIDATE_PATH = _keep
 
 print("form-prefs tests:", "OK" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

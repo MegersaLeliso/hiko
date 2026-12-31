@@ -269,6 +269,9 @@
     // Workday multiselect prompts ('Search' box: How Did You Hear, Country Phone Code, School, ...) are pickers, not text boxes
     if (kind === "text" && (el.getAttribute("data-uxi-widget-type") === "selectinput" || el.getAttribute("data-automation-id") === "searchBox")) kind = "combobox";
     const field = { bid: tag(el), kind, inputType: type, label: stripMarks(raw), required: isRequired(el, raw), options: [], value: "" };
+    // the box itself only takes a short number ("4.0", not "4.0/4.0")
+    if (kind === "text") field.numeric = /^(decimal|numeric)$/i.test(el.getAttribute("inputmode") || "") || (el.maxLength > 0 && el.maxLength < 7) ||
+      /^\D*\d(\.\d+)?$/.test(el.getAttribute("placeholder") || "") || !!el.getAttribute("pattern");
     if (kind === "select") {
       field.options = [...el.options].filter((o) => o.value !== "").map((o) => clean(o.text));
       field.value = el.value ? clean(el.options[el.selectedIndex].text) : "";

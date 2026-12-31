@@ -13,7 +13,7 @@ import json
 import re
 from dataclasses import dataclass, field as dc_field
 
-from config import PROFILE_PATH, RESUME_PATH
+from config import CANDIDATE_PATH, PROFILE_PATH, RESUME_PATH
 
 CHOICE_KINDS = {"select", "radio", "combobox", "yesno", "checkbox_group"}
 
@@ -40,7 +40,59 @@ def _resume_upload(p: dict, note: str = "") -> "Answer":
 
 
 def load_profile() -> dict:
-    return json.loads(PROFILE_PATH.read_text())
+    p = json.loads(PROFILE_PATH.read_text())
+    try:                                    # the GPA the résumé prints, so a form never says something else
+        p["_resume_gpa"] = json.loads(CANDIDATE_PATH.read_text())["education"].get("gpa")
+    except (OSError, ValueError, KeyError, AttributeError):
+        p["_resume_gpa"] = None
+    return p
+
+
+def parse_gpa(value) -> tuple[float, float | None] | None:
+    """(GPA, scale or None) for "3.9" or "3.9/4.0"; None when nothing real is stored (empty, 0.0, N/A, REPLACE_ME).
+    Raises ValueError for anything else: it may be a real GPA, so it must not be reported as "no GPA"."""
+    s = re.sub(r"\s+", "", str(value if value is not None else "")).lower()
+    if s in ("", "n/a", "na", "none", "null", "tbd", "-", "replace_me") or re.fullmatch(r"0+(\.0+)?(/\d+(\.\d+)?)?", s):
+        return None
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)(?:/(\d+(?:\.\d+)?))?", s)
+    if not m or float(m[1]) > float(m[2] or 5):
+        raise ValueError("not a GPA")
+    return float(m[1]), float(m[2]) if m[2] else None
+
+
+def gpa_problem(p: dict) -> str | None:
+    """Why the stored GPA can't be used on a form, or None. An empty GPA in candidate.json only leaves it off the résumé."""
+    try:
+        mine, resume = parse_gpa(p["education"].get("gpa")), parse_gpa(p.get("_resume_gpa"))
+    except ValueError:
+        return "the GPA in profile.json or candidate.json is not a number like 3.9 or 3.9/4.0"
+    if resume and (not mine or mine[0] != resume[0] or (mine[1] and resume[1] and mine[1] != resume[1])):
+        return "profile.json and candidate.json have different GPAs"
+    return None
+
+
+def gpa_text(f: dict, p: dict) -> str:
+    """How to write the GPA in this box: "4.0" where only a number fits or the form states the scale, else "4.0/4.0"."""
+    num, _, scale = re.sub(r"\s+", "", str(p["education"]["gpa"])).partition("/")
+    scale = scale or re.sub(r"\s+", "", str(p.get("_resume_gpa") or "")).partition("/")[2]
+    number_only = f.get("inputType") == "number" or f.get("numeric") or f.get("gpaScale") or \
+        re.search(r"scale|out of|/\s*\d|\d\.\d|numbers? only|numeric|decimal|overall result", f.get("label") or "", re.I)   # last: Workday
+    return num if number_only or not scale else f"{num}/{scale}"
+
+
+def _same_gpa(value, p: dict) -> bool:
+    try:
+        have = parse_gpa(value)
+    except ValueError:
+        return False
+    return bool(have) and have[0] == parse_gpa(p["education"]["gpa"])[0]
+
+
+# wordings that still ask for the student's own current GPA, removed before looking for signs of some other GPA
+_OWN_GPA = (r"\bunder[- ]?graduate\b|\bif you have (one|a gpa)\b|"
+            r"\bif you are (currently )?(enrolled|a student|attending)\b( in)?( or have (recently )?graduated from\b)?")
+_OTHER_GPA = (r"high school|secondary|major|transfer|previous|prior|\b(post-?)?graduate\b|master|minimum|at least|above|below|"
+              r"\bif (you|your|below|under|less)\b|\bwhy\b|explain|describe|discuss|weighted|percent|%|\bcomments?\b|options above|or (higher|greater|better|more)|\bact\b|\bsat\b")
 
 
 SMS_RX = (r"\bsms\b|\bmms\b|text (me|message|alert|notification|update|reminder)s?|text(ing)? (updates|alerts|notifications)|"
@@ -998,13 +1050,16 @@ def resolve(f: dict, p: dict) -> Answer:
 
     # ---------------- education
     if _has(r"\bgpa\b|grade point", L):
-        if edu.get("gpa"):
+        wrong = gpa_problem(p)
+        if wrong:
+            return Answer("block", f"Required GPA field ({wrong} — fix it, then Retry): “{label}”") if req else Answer("skip", "GPA left blank")
+        if parse_gpa(edu.get("gpa")):
             # only a plain "your GPA" box gets the profile value; other GPAs, other scales and choices are the student's call
-            other = _has(r"high school|secondary|major|transfer|previous|prior|graduate|master|minimum|at least|above|below|"
-                         r"\bif (you|your|below|under|less)\b|\bwhy\b|explain|describe|discuss|weighted|\bact\b|\bsat\b", re.sub(r"undergraduate", "", L)) or \
+            other = _has(_OTHER_GPA, re.sub(_OWN_GPA, " ", L)) or \
                 (_has(r"scale|out of|/\s*\d", L) and not _has(r"(?<![\d.])4(\.0+)?(?![\d.]*\d)", L))
             if kind in ("text", "textarea") and not other:
-                return Answer("text", str(edu["gpa"]), note="college GPA (profile)")
+                stale = bool(f.get("value")) and not _same_gpa(f["value"], p)      # e.g. "N/A" in a draft saved before you had one
+                return Answer("text", gpa_text(f, p), note="college GPA (profile)", extra={"override_prefill": True} if stale else {})
             return Answer("block", f"Required GPA field needs your answer: “{label}”") if req else Answer("skip", "GPA left blank")
         if req and kind in ("text", "textarea") and f.get("inputType") not in ("number",):
             return Answer("text", "N/A", note="first-semester freshman, no GPA yet (profile gpa_note)")
