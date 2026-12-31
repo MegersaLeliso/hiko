@@ -113,11 +113,14 @@ async def greenhouse_embed_url(page: Page, url: str) -> str | None:
 
 
 async def open_form(page: Page, url: str, ats: str) -> str:
-    await page.goto(url, wait_until="domcontentloaded")
-    try:
-        await page.wait_for_load_state("networkidle", timeout=10_000)
-    except Exception:
-        pass
+    await handoff.goto(page, url)
+
+    async def quiet():
+        try:
+            await page.wait_for_load_state("networkidle", timeout=10_000)
+        except Exception:
+            pass
+    await landing.first_load(page, quiet())
 
     # company career page embedding an ATS iframe -> go to the iframe directly
     # (only when we're NOT already on the ATS itself; Lever/Ashby pages contain their own helper iframes)
@@ -368,7 +371,7 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
     try:
         if ats in SKIP_SITES:
             raise Blocked(SKIP_SITES[ats])
-        vid = await prepare_resume(job, profile, log)
+        vid = await handoff.load_while(page, url, prepare_resume(job, profile, log))
         try:
             if ats in SUPPORTED:
                 page, target, submit, ats = await _single_page(page, url, ats, profile, log)
@@ -393,6 +396,7 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
         if not live_ok and await captcha.find_captcha(page, ("checkbox",)):
             log.append("note  form has an 'I'm not a robot' CAPTCHA — in --live it goes to Needs Me (CAPTCHA required)")
         if live_ok:
+            await handoff.watch_submit(ctx, submit)
             await captcha.assist(page, log, where="before Submit")  # CAPTCHA -> NEEDS_YOU at once
         if not live_ok:
             await submit.evaluate("e => { e.style.outline = '4px solid #dc2626'; e.style.outlineOffset = '3px'; }")
@@ -409,6 +413,7 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
                     pass
         else:
             await page.screenshot(path=str(shot), full_page=True)
+            form_was = await wizard._fingerprint(target) if handoff.session(ctx) else ""
             if not await handoff.before_submit(ctx, target, submit, log):
                 clicking = True
                 await click_submit(target, submit, log)
@@ -418,7 +423,8 @@ async def apply_one(ctx, job: dict, profile: dict, live: bool) -> tuple[str, dic
             rounds = 0
             while status != "APPLIED" and ats not in SUPPORTED and rounds < 3 and not page.is_closed() \
                     and not (handoff.session(ctx) and handoff.session(ctx).waited_after_submit) \
-                    and await wizard.has_more_form(page):
+                    and not (form_was and await wizard._fingerprint(target) == form_was) \
+                    and await wizard.has_more_form(page):     # (hand-off: the very same form again is not a next page: no second click)
                 rounds += 1
                 log.append(f"more form pages after Submit (round {rounds}) — continuing")
                 page, target, submit = await wizard.run(ctx, page, job, profile, ats, log, resume=True)

@@ -10,6 +10,8 @@ from urllib.parse import urljoin, urlsplit
 
 from playwright.async_api import TimeoutError as PWTimeout
 
+import handoff
+
 COOKIE_CONTAINERS = ("#onetrust-banner-sdk, #onetrust-consent-sdk, #truste-consent-track, #CybotCookiebotDialog, "
                      "[id*='cookie' i], [class*='cookie' i], [id*='consent' i], [class*='consent' i], [aria-label*='cookie' i]")
 COOKIE_ACCEPT_RX = re.compile(r"^\s*(accept( all)?( cookies)?|allow all( cookies)?|i accept|accept & close|agree|i agree|"
@@ -33,9 +35,12 @@ FORM_READY_JS = """() => {
   const hint = e => [e.name, e.id, e.type, e.autocomplete, e.getAttribute('aria-label'), e.placeholder,
                      (e.labels && e.labels[0] && e.labels[0].innerText) || ''].join(' ');
   const fields = [...document.querySelectorAll('input:not([type=hidden]):not([type=search]), textarea, select')]
-                 .filter(e => (vis(e) || e.type === 'file') && !inFilter(e) && rx.test(hint(e)));
+                 .filter(e => (vis(e) || e.type === 'file') && rx.test(hint(e)));
+  // first AND last name boxes: an application, even inside a wrapper whose class says "search"/"filter" (BambooHR)
+  const named = r => fields.some(e => vis(e) && r.test(hint(e)));
+  const person = named(/first.?name|given.?name/i) && named(/last.?name|family.?name/i);
   const frame = document.querySelector('#icims_content_iframe, iframe[src*="job_app"], iframe[src*="application"]');
-  return fields.length >= 1 || !!frame;
+  return person || fields.some(e => !inFilter(e)) || !!frame;
 }"""
 
 
@@ -113,6 +118,38 @@ async def wait_for_form(page, seconds: int = 15) -> bool:
     return False
 
 
+async def _steady(page, ats_url: str) -> None:
+    """Returns once the form is on the page and has stopped growing (0.6 s without a new element)."""
+    last, same = None, 0
+    while True:
+        try:
+            # BambooHR draws its Apply button together with its click handler, so it can be used as soon as it shows
+            ready = await form_ready(page) or ("bamboohr.com" in ats_url and await find_apply_button(page, "") is not None)
+            n = await page.evaluate("document.getElementsByTagName('*').length") if ready else None
+        except Exception:             # navigating
+            n = None
+        same = same + 1 if n is not None and n == last else 0
+        if same >= 3:
+            return
+        last = n
+        await asyncio.sleep(0.2)
+
+
+async def first_load(page, slow) -> None:
+    """Wait for a page we just opened: `slow` is the ordinary wait. In a hand-off you are watching, so go on as soon as the form
+    is there. Never used after a click on Next: the old page's form would count as ready."""
+    if handoff.session(page) is None:
+        await slow
+        return
+    a, b = asyncio.ensure_future(slow), asyncio.ensure_future(_steady(page, page.url))
+    try:
+        await asyncio.wait({a, b}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in (a, b):
+            t.cancel()
+        await asyncio.gather(a, b, return_exceptions=True)
+
+
 async def find_apply_button(page, ats: str):
     for sel in APPLY_SELECTORS.get(ats, []):
         loc = page.locator(sel)
@@ -161,6 +198,23 @@ async def click_apply(ctx, page, btn, log: list):
     href = await btn.get_attribute("href")
     before = page.url
     tabs_before = list(ctx.pages)
+    if handoff.session(ctx) and not await form_ready(page):       # you are watching: go on as soon as the form (or a new tab) shows
+        await btn.click()
+        for _ in range(40):
+            if [p for p in ctx.pages if p not in tabs_before] or page.url != before:
+                break
+            if await form_ready(page):
+                log.append(f"nav   clicked “{label}”")
+                try:
+                    await asyncio.wait_for(_steady(page, ""), 4)
+                except asyncio.TimeoutError:
+                    pass
+                return page
+            await asyncio.sleep(0.2)
+        new = await late_new_tab(ctx, tabs_before, 4 if len(ctx.pages) > len(tabs_before) else 0.5)
+        page = new or page
+        log.append(f"nav   clicked “{label}”{' (opened new tab)' if new else ''}")
+        return await _after_apply(page, before, href, log)
     try:
         async with ctx.expect_page(timeout=4_000) as info:
             await btn.click()
@@ -173,6 +227,10 @@ async def click_apply(ctx, page, btn, log: list):
             log.append(f"nav   clicked “{label}” (new tab opened late: {urlsplit(page.url).netloc})")
         else:
             log.append(f"nav   clicked “{label}”")
+    return await _after_apply(page, before, href, log)
+
+
+async def _after_apply(page, before: str, href: str | None, log: list):
     try:
         await page.wait_for_load_state("domcontentloaded", timeout=15_000)   # splash / redirect chains
     except Exception:

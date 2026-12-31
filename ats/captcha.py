@@ -44,6 +44,20 @@ async def find_captcha(page, kinds=("challenge", "checkbox")):
     return None
 
 
+async def show(page) -> None:
+    """Scroll the CAPTCHA to the middle of the window for you. Looks only: nothing in it is ever clicked."""
+    for kind in ("challenge", "checkbox"):
+        for fr in page.frames:
+            if any(k == kind and re.search(rx, fr.url or "", re.I) for rx, _, k in CAPTCHA_FRAMES):
+                try:
+                    el = await fr.frame_element()
+                    if await el.is_visible():
+                        await el.evaluate("e => e.scrollIntoView({block: 'center'})")
+                        return
+                except Exception:
+                    continue
+
+
 async def _token_present(page) -> bool:
     for fr in page.frames:
         if re.search(r"hcaptcha|recaptcha|cloudflare", fr.url or ""):
@@ -69,6 +83,7 @@ async def assist(page, log: list, kinds=("challenge", "checkbox"), where: str = 
         async def gone():
             now = await find_captcha(page, kinds)
             return now is None or (now[1] == "checkbox" and await _token_present(page))
+        await show(page)
         await s.wait(page, "captcha", f"CAPTCHA required ({name})", gone, log)
         return True
     # never wait for a human and never open a window: the job goes to Needs Me and the run moves on

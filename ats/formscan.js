@@ -280,6 +280,12 @@
       else if (field.options.length > 3 && field.options.every((o) => /^(19|20)\d\d$/.test(o)) && !/year/i.test(field.label)) field.label += " year";
     } else if (kind === "file") {
       field.value = el.files && el.files.length ? el.files[0].name : "";
+      if (/^file-input$/i.test(field.label)) {      // BambooHR: every upload box has this name; the hidden field next to it says which it is
+        for (let b = el.parentElement; b && b.querySelectorAll("input[type=file]").length === 1; b = b.parentElement) {
+          const h = b.querySelector("input[type=hidden][name$=FileId]");
+          if (h) { field.label = h.name.startsWith("resume") ? "Resume" : h.name.startsWith("coverLetter") ? "Cover Letter" : field.label; break; }
+        }
+      }
       if (!field.label || /^(file|upload|attach)/i.test(field.label)) field.label = stripMarks(containerLabel(el) || field.label);
       // the small box around this one input (Oracle puts Resume / Cover Letter / Other slots under one section heading)
       let a = el.parentElement, ctx = "";

@@ -168,28 +168,58 @@ ok(r.headers["hx-trigger-after-settle"] == "handoff-finished" and "You cancelled
 ok("Co1" not in client.get("/partials/handoff").text, "a freshly loaded page shows no old result")
 dashboard.db.live_applied_today, real_today = (lambda: 10**6), db.live_applied_today
 dashboard.get_mode = lambda: "live"
-ok("limit" in client.post("/jobs/1/handoff", data={"ok": "live"}).text and len(started) == 1, "live: the daily cap applies")
+ok("limit" in client.post("/jobs/1/handoff", data={"mode": "live"}).text and len(started) == 1, "live: the daily cap applies")
 db.live_applied_today = real_today
-r = client.post("/jobs/1/handoff").text
-ok(len(started) == 1 and "this SUBMITS the application" in r and "Not now" in r and not [x for x in handoff.latest().values() if x["state"] in handoff.ACTIVE],
-   "live: the warning comes first and nothing is opened, whatever page asked")
-ok(len(started) == 1 and "SUBMITS" in client.post("/jobs/1/handoff", data={"ok": "dry"}).text and len(started) == 1, "…only accepting that warning counts")
-r = client.post("/jobs/1/handoff", data={"ok": "live"}).text
-ok(len(started) == 2 and started[1][1:] == ["--handoff", "1", "--live"] and "Live mode:" in r, "…accepted: started live")
+idle = lambda: not [x for x in handoff.latest().values() if x["state"] in handoff.ACTIVE]
+for sent in ({}, {"mode": "dry"}, {"ok": "live"}):
+    r = client.post("/jobs/1/handoff", data=sent).text
+    ok(len(started) == 1 and "Live mode now" in r and idle() and '"mode": "live"' in r, f"a page that didn't say Live can't start a Live hand-off {sent}")
+ok("Live: submits" in r and "Open Chrome, then submit" not in client.get("/partials/tab/needs").text and "Live: submits" in client.get("/partials/tab/needs").text,
+   "the button itself says that it submits; no second confirmation")
+r = client.post("/jobs/1/handoff", data={"mode": "live"}).text
+ok(len(started) == 2 and started[1][1:] == ["--handoff", "1", "--live"] and "Live mode:" in r, "live: one click starts it")
+client.post("/jobs/1/handoff", data={"mode": "live"})
+ok(len(started) == 2, "…a double click starts it once")
 handoff.cancel(1)
 started.pop()
 dashboard.running = lambda: True
-ok("already using the browser" in client.post("/jobs/1/handoff").text and len(started) == 1, "not while another run uses the browser")
+ok("already using the browser" in client.post("/jobs/1/handoff", data={"mode": "live"}).text and len(started) == 1, "not while another run uses the browser")
 handoff.process_alive = real_alive
 ok(config.VISIBLE_PASS is False and config.APPLY_HEADLESS is True, "ordinary runs still open no window")
 
 # ------------------------------------------------------------------ in the browser
-handoff.POLL_S, handoff.SETTLE_S = 0.1, 0.4
+handoff.POLL_S, handoff.SETTLE_S, handoff.HANDOFF_TIMEOUT_S = 0.1, 0.4, 20      # nobody answers in a test: fail, never hang
 PROFILE = json.loads((Path(__file__).resolve().parent.parent / "data" / "profile.example.json").read_text())
 (TMP / "resume.pdf").write_bytes(b"%PDF-1.4")
 applier.RESUME_PATH, applier.TAILOR_MODE, applier.SCREENSHOT_DIR = TMP / "resume.pdf", "off", TMP
 applier.load_profile = lambda: copy.deepcopy(PROFILE)
+import answers, browser
+answers.RESUME_PATH, browser.ACTION_DELAY_RANGE = applier.RESUME_PATH, (0, 0.01)
 applier.approved_sites = lambda: {"site:portal.example"}
+# ------------------------------------------------------------------ voluntary self-ID follows the profile; BambooHR's date box
+OPTS = {"Gender": ["Female", "Male", "Decline to answer"], "Are you Hispanic or Latino?": ["Yes", "No", "I do not wish to answer"],
+        "Race": ["White", "Black or African American", "Asian", "Decline to self-identify"], "Disability Status": ["Yes, I have a disability", "No, I do not have a disability", "I do not want to answer"],
+        "Veteran Status": ["Veteran", "Not a Veteran", "Decline to answer"]}
+
+
+def self_id(req=False, **eeo):
+    p, out = copy.deepcopy(PROFILE), []
+    p["eeo_demographics"].update(eeo)
+    for lab, opts in OPTS.items():
+        r = answers.resolve({"label": lab, "kind": "select", "options": opts, "required": req, "value": "", "bid": "1"}, p)
+        out.append(opts[i] if r.action == "choice" and (i := next((n for rx in r.value for n, o in enumerate(opts) if __import__("re").search(rx, o, 2)), None)) is not None else r.action)
+    return out
+
+
+NOPE = dict.fromkeys(("gender", "hispanic_or_latino", "race_ethnicity", "disability_status", "veteran_status"), "Decline to answer")
+ok(self_id(**NOPE) == [o[-1] for o in OPTS.values()], f"“decline” in the profile picks each form's decline option {self_id(**NOPE)}")
+SET = dict(gender="Female", hispanic_or_latino="No", race_ethnicity="Asian", disability_status="No, I do not have a disability", veteran_status="I am not a veteran")
+ok(self_id(**SET) == ["Female", "No", "Asian", "No, I do not have a disability", "Not a Veteran"], f"definite answers are used as they are {self_id(**SET)}")
+ok(self_id(**dict.fromkeys(NOPE, "")) == ["skip"] * 5 and self_id(req=True, **dict.fromkeys(NOPE, "")) == ["block"] * 5, "not set: left blank, or Needs Me when required; never guessed")
+p_us = {**copy.deepcopy(PROFILE), "_job": {"title": "Software Engineer Intern, Summer 2027", "location": "Austin, TX, United States", "company": "X"}}
+date = {"label": "Date Available", "kind": "text", "options": [], "required": True, "value": "", "bid": "1"}
+ok(answers.resolve(date, p_us).value == PROFILE["availability"]["start_date"] and answers.resolve(date, {**p_us, "_job": {"title": "Software Engineer", "location": "Berlin", "company": "X"}}).action == "block",
+   "“Date Available”: the approved start date for a U.S. summer internship, Needs Me for anything else")
 CHECKBOX = '<iframe src="https://www.google.com/recaptcha/api2/anchor?k=1" width="304" height="78"></iframe><textarea name="g-recaptcha-response" style="display:none"></textarea>'
 FORM = """<h1>Your application</h1><form onsubmit="return false"><label for="n">First Name *</label><input id="n" required>
 <label for="e">Email *</label><input id="e" type="email" required>%s<button type="button" onclick="%s">Submit application</button></form>"""
@@ -202,6 +232,25 @@ PAGES = {
     "login": """<h1>Sign in</h1><form onsubmit="return false"><input type="email" name="email"><input type="password" name="pw"><button>Sign in</button></form>""",
     "form": FORM % ("", COUNT + THANKS),
 }
+
+# a BambooHR-like posting: Apply button, form inside a wrapper named "search…", upload boxes all called "file-input", CAPTCHA far below the fold
+PAGES["bamboo"] = """<title>Intern</title><h1>Intern</h1><button id=a onclick="setTimeout(() => { this.remove(); document.getElementById('f').hidden = false }, 300)">Apply for This Job</button>
+<div class="job-search-results"><form id=f hidden onsubmit="return false">
+<label>First Name * <input name=firstName required></label><label>Last Name * <input name=lastName required></label><label>Email * <input name=email required></label>
+<div><div><input type=file aria-label="file-input"><input type=hidden name=coverLetterFileId></div></div>
+<div><div><input type=file aria-label="file-input" required><input type=hidden name=resumeFileId></div></div>
+<label>Gender <select name=g><option value=""></option><option>Female</option><option>Male</option><option>Decline to answer</option></select></label>
+<label>Veteran Status <select name=v><option value=""></option><option>Veteran</option><option>Not a Veteran</option><option>Decline to answer</option></select></label>QUESTION
+<div style="height:3000px"></div><iframe id=cap src="https://www.google.com/recaptcha/api2/anchor?k=1" width=300 height=78></iframe>
+<textarea name="g-recaptcha-response" style="display:none"></textarea>
+<button type=button id=s onclick="fetch('/submitted', {method: 'POST'}); AFTER">Submit Application</button></form></div>
+<script>window.capClicks = 0; document.getElementById('cap').addEventListener('mousedown', () => capClicks++)</script>"""
+THANKS = "document.body.innerHTML = '<h1>Thank you for applying!</h1>'"
+PAGES["bamboo_q"] = PAGES["bamboo"].replace("QUESTION", "<label>What is the airspeed of a swallow? * <input name=q required></label>").replace("AFTER", THANKS)
+PAGES["bamboo_slow"] = PAGES["bamboo"].replace("QUESTION", "").replace("AFTER", "")          # the site shows nothing after Submit
+PAGES["bamboo"] = PAGES["bamboo"].replace("QUESTION", "").replace("AFTER", THANKS)
+PAGES["pages"] = PAGES["bamboo"].replace("Submit Application</button>", "Next</button>").replace("fetch('/submitted', {method: 'POST'}); " + THANKS,
+    "document.getElementById('f').outerHTML = '<form><label>City * <input name=city required></label><button type=button onclick=&quot;fetch(\\'/submitted\\'); document.body.innerHTML=\\'Thank you for applying\\'&quot;>Submit</button></form>'")
 
 
 async def until(cond, secs=60):
@@ -380,6 +429,55 @@ async def browser_checks():
         ok(waited and len(submits) == 1, f"CAPTCHA after Submit: waits for you, never clicks Submit a second time ({len(submits)})")
         ok(j["status"] == "NEEDS_YOU" and applier.rerun_skip(j["blocker_reason"], j["run_log"]) == "possibly submitted" and dashboard._handoff_refusal(j),
            f"…and without a confirmation it is never retried or offered again ({(j['blocker_reason'] or '')[:60]})")
+
+        # ---- the form is filled BEFORE you are asked, and the CAPTCHA is on screen
+        seen = {}
+
+        async def look(page):
+            seen.update(await page.evaluate("""() => { const v = n => document.querySelector(`[name=${n}]`), r = document.getElementById('cap').getBoundingClientRect(), f = document.querySelectorAll('[type=file]');
+                return {name: v('firstName').value, mail: v('email').value, g: v('g').value, v: v('v').value, cover: f[0].files.length, cv: f[1].files.length,
+                        on: r.top >= 0 && r.bottom <= innerHeight, clicks: capClicks} }"""))
+
+        ctx, _ = await context("bamboo", [], [])
+        add(20)
+        st, ex = await applier.apply_one(ctx, {**job(20)}, copy.deepcopy({**PROFILE, "_job": {}}), True)
+        ok(st == "NEEDS_YOU" and ex["blocker_reason"] == CAPTCHA and "fill " not in ex["run_log"], "ordinary run: a CAPTCHA still goes to Needs Me at once, nothing filled or waited for")
+        await ctx.close()
+
+        async def look_and_solve(page, hid):
+            await look(page)
+            await solve(page, hid)
+        t0 = asyncio.get_running_loop().time()
+        waited, submits, _, h, j = await flow(21, "bamboo", CAPTCHA, look_and_solve)
+        ok(waited and seen.get("name") and seen["mail"] and seen["cv"] == 1 and seen["cover"] == 0, f"BambooHR-like form: name, e-mail and résumé are in before the CAPTCHA; the cover-letter box stays empty {seen or j['run_log']}")
+        ok(seen.get("g") == "Decline to answer" and seen.get("v") == "Not a Veteran", "…and the voluntary questions, as set in the profile")
+        ok(seen.get("on") and seen.get("clicks") == 0, "…the CAPTCHA is scrolled into view and was not touched")
+        ok(len(submits) == 1 and j["status"] == "APPLIED" and "no form yet" not in j["run_log"], f"…you solve it, Hiko submits once ({j['status']}, {j['blocker_reason']})")
+
+        async def solve_and_send(page, hid):
+            await page.evaluate("document.querySelector('[name=g-recaptcha-response]').value = 'x'.repeat(40); document.getElementById('s').click()")
+        waited, submits, _, h, j = await flow(22, "bamboo", CAPTCHA, solve_and_send)
+        ok(len(submits) == 1 and j["status"] == "APPLIED", f"you press Submit yourself: recorded as applied, not sent again ({len(submits)}, {j['status']})")
+        waited, submits, _, h, j = await flow(23, "bamboo_slow", CAPTCHA, solve_and_send)
+        ok(len(submits) == 1 and j["status"] == "NEEDS_YOU" and applier.rerun_skip(j["blocker_reason"], j["run_log"]) == "possibly submitted" and dashboard._handoff_refusal(j),
+           f"…even when the site doesn't react and its button is still there ({len(submits)}, {(j['blocker_reason'] or '')[:50]})")
+
+        async def too_early(page, hid):
+            await page.evaluate("window.fetch = () => {}; document.getElementById('s').click()")       # refused by the site: CAPTCHA still empty
+            await page.evaluate("fetch = (u) => { const x = new XMLHttpRequest(); x.open('POST', u); x.send() }")
+            await solve(page, hid)
+        waited, submits, _, h, j = await flow(24, "bamboo_slow", CAPTCHA, too_early)
+        ok(len(submits) == 1 and applier.rerun_skip(j["blocker_reason"], j["run_log"]) == "possibly submitted",
+           f"…a click before the CAPTCHA was solved doesn't count as yours; Hiko clicks once, not again on the same page ({len(submits)})")
+        waited, submits, _, h, j = await flow(25, "bamboo_q", CAPTCHA, look_and_solve)
+        ok(not waited and not submits and h["state"] == "done" and "before the CAPTCHA" in h["detail"] and "airspeed" in j["blocker_reason"] and j["status"] == "NEEDS_YOU",
+           f"a question only you can answer: said before you are asked for the CAPTCHA ({h['detail'][:60]})")
+        waited, submits, _, h, j = await flow(26, "bamboo", CAPTCHA, look_and_solve, live=False)
+        ok(not waited and not submits and j["status"] == "DRY_RUN_READY", f"dry-run: fills the form and stops, no CAPTCHA to solve ({j['status']}, {j['blocker_reason']})")
+        seen.clear()
+        waited, submits, _, h, j = await flow(27, "pages", CAPTCHA, look_and_solve)
+        ok(waited and seen.get("name") and len(submits) == 1 and j["status"] == "APPLIED", f"CAPTCHA on an earlier page: filled first, then Next, one Submit ({j['status']}, {j['blocker_reason']})")
+        print(f"     seven hand-offs in {asyncio.get_running_loop().time() - t0:.0f} s")
         with db.connect() as c:
             c.execute("DELETE FROM handoffs")
         _, opener = await context("form", [], asked := [])
