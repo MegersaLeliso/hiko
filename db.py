@@ -181,11 +181,40 @@ CREATE TABLE IF NOT EXISTS digest_reported (     -- (job, outcome) pairs already
 );
 """
 
+HANDOFF_SCHEMA = """
+CREATE TABLE IF NOT EXISTS handoffs (            -- "Solve it now": you clear a CAPTCHA / sign-in, the applier resumes (handoff.py)
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id     INTEGER NOT NULL,
+    state      TEXT NOT NULL,                     -- starting | waiting | solved | resuming | done | timed_out | cancelled | failed
+    detail     TEXT,
+    pid        INTEGER,                           -- the applier process (dead pid = crashed)
+    submitted  INTEGER DEFAULT 0,                 -- 1 = Submit was about to be clicked: never retried on its own
+    deadline   TEXT,                              -- waiting: until when
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_handoffs_active ON handoffs((1)) WHERE state IN ('starting','waiting','solved','resuming');
+"""
+
 
 VISA_ANSWERS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS visa_answers (        -- work-authorization questions per job and YOUR answers (visa_queue.py)
   job_id INTEGER NOT NULL, qkey TEXT NOT NULL, label TEXT NOT NULL, what TEXT, kind TEXT, options TEXT,
+  answer TEXT, seen_at TEXT, answered_at TEXT,
+  copied_from INTEGER,                           -- job you gave this answer on, when you copied it here (NULL = given on this job)
+  PRIMARY KEY (job_id, qkey)
+);
+"""
+
+
+QUESTION_ANSWERS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS question_answers (    -- other required questions per job and YOUR answers (question_queue.py)
+  job_id INTEGER NOT NULL, qkey TEXT NOT NULL, label TEXT NOT NULL, kind TEXT, options TEXT, section TEXT,
   answer TEXT, seen_at TEXT, answered_at TEXT, PRIMARY KEY (job_id, qkey)
+);
+CREATE TABLE IF NOT EXISTS question_reuse (      -- answers you chose to reuse: same text + kind of field + option set
+  id INTEGER PRIMARY KEY AUTOINCREMENT, qkey TEXT NOT NULL, family TEXT NOT NULL, optkey TEXT NOT NULL, label TEXT NOT NULL,
+  kind TEXT, options TEXT, answer TEXT NOT NULL, saved_at TEXT NOT NULL, UNIQUE (qkey, family, optkey)
 );
 """
 
@@ -198,13 +227,17 @@ def init_db():
         c.executescript(INVITE_IGNORE_SCHEMA)
         c.executescript(AI_ANSWER_SCHEMA)
         c.executescript(VISA_ANSWERS_SCHEMA)
+        c.executescript(QUESTION_ANSWERS_SCHEMA)
         c.executescript(DIGEST_SCHEMA)
+        c.executescript(HANDOFF_SCHEMA)
         c.executescript(RESUME_SCHEMA)
         c.executescript(SOURCE_RUNS_SCHEMA)
         have_d = {r[1] for r in c.execute("PRAGMA table_info(digest_runs)")}
         for col, decl in (("pid", "INTEGER"), ("collected_at", "TEXT")):
             if col not in have_d:
                 c.execute(f"ALTER TABLE digest_runs ADD COLUMN {col} {decl}")
+        if "copied_from" not in {r[1] for r in c.execute("PRAGMA table_info(visa_answers)")}:
+            c.execute("ALTER TABLE visa_answers ADD COLUMN copied_from INTEGER")
         have = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
         for col, decl in {**OUTCOME_COLUMNS, **RESUME_COLUMNS, **SOURCE_COLUMNS}.items():
             if col not in have:

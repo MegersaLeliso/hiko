@@ -22,8 +22,10 @@ Hiko is built around an early-career student's real constraints:
 * **Domestic or international.** The profile records citizenship and work authorization. For an `F-1` student it
   answers "have you used CPT/OPT before?" only from `prior_cpt_opt_used` in the profile, and the filter rejects listings that require citizenship or
   clearance or say they do not accept CPT/OPT/F-1. Right-to-work, permanent-authorization and
-  sponsorship questions always go to Needs Me. The Visa / Auth group there lets the student answer them job by job
-  (each answer is used only for that question on that job), and no option claiming permanent or unrestricted authorization is
+  sponsorship questions always go to Needs Me. The Visa / Auth group there lets the student answer them job by job.
+  An answer is used only for that question on that job, unless the student ticks the box to copy it to other jobs pending
+  right then with the identical question (same wording and options; never permanent-authorization or job-dependent
+  questions, never over an answer given on that job). Later jobs always ask again, and no option claiming permanent or unrestricted authorization is
   ever picked.
 * **Answer provenance.** Every form answer comes from the profile, a rule the student approved, or a small set of
   guarded low-risk predictions, and the applier logs where each answer came from. The résumé tailor only
@@ -161,9 +163,16 @@ résumé "⋯" menu on the dashboard.
 3. A guarded prediction for a few low-risk questions.
 
 If none of these gives a required field a safe answer, the job stops and goes to Needs Me with the exact
-question. Save the answer as an approved rule, then press **Retry**.
+question. Answer it there (Needs Me → Questions) and press **Save and queue**, or save it as an approved rule and press **Retry**.
 
-**↻ Re-run all** leaves alone jobs that are closed, possibly submitted, behind a CAPTCHA, on a locked account, on
+**Your saved answers (`question_queue.py`)** come after the rules and predictions and before the AI helper:
+* Required checkboxes and consents show their full text; Hiko ticks one only after you choose "Tick this box".
+* An answer belongs to that job unless you choose "Reuse this answer for this exact question everywhere". It is then used only where
+  the text, the kind of field and the options are all the same. An answer saved on the job itself wins.
+* The Questions group lists your reusable answers, with a Delete button for each.
+* Work-authorization, visa, citizenship and export-control questions are refused here, and so are ID numbers and passwords.
+
+**↻ Re-run all** leaves alone jobs that are closed, possibly submitted, behind a CAPTCHA, on a locked or already existing account, on
 LinkedIn or not eligible, and says how many of each it skipped.
 
 **Excluded companies** (`EXCLUDED_COMPANIES` in `config.py`) are never applied to: new listings go straight to Filtered
@@ -212,7 +221,10 @@ overlaps another bot process.
 
 **Guardrails:**
 * Headless by default (`APPLY_HEADLESS`), with no visible windows (`VISIBLE_PASS = False`).
-* CAPTCHAs are never solved.
+* CAPTCHAs are never solved by Hiko. **Solve it now** on a Sign-in / CAPTCHA job opens one visible Chrome window for that job:
+  you clear the CAPTCHA, login or MFA step, Hiko notices and fills in the rest in the current Dry-run / Live mode (`handoff.py`).
+  It waits `HANDOFF_TIMEOUT_S` (10 minutes) per step, can be cancelled, and is never offered for a possibly submitted job.
+  No other run opens a window.
 * Portal passwords live in the macOS Keychain.
 * The Gemini key for the AI helper is read from `GEMINI_API_KEY`, else the Keychain
   (`security add-generic-password -U -s hiko-gemini-api-key -a hiko -w`). The dashboard runs under launchd, which

@@ -20,10 +20,13 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 
 import db
+import handoff
 import mail_check
+import question_queue
 import visa_queue
 from answers import claims_unrestricted_work_auth
-from applier import approve_site, approved_sites, rerun_skip
+from applier import MAYBE_SUBMITTED_RX, approve_site, approved_sites, rerun_skip
+from ats.accounts import ACCOUNT_EXISTS_REASON, NOT_SIGN_IN_RX
 from ats.wizard import site_key
 from exclusions import job_excluded
 from config import (DAILY_LIVE_CAP, DASHBOARD_HOST, DASHBOARD_PORT, DATA_DIR, LOG_DIR, MAX_APPLY_PER_RUN, ROOT,
@@ -49,6 +52,12 @@ BLOCKER_KINDS = [   # triage groups; first match wins (the ORDER of this list is
     ("ai", "AI helper failed", re.compile(r"\b(Gemini|Claude|Anthropic)Error\b|AI helper (unavailable|error|returned malformed)", re.I)),
     # before "access": a timed-out locator's call log quotes the sign-in button regex
     ("timeout", "Page timeout / error", re.compile(r"TimeoutError|Timeout \d+ ?ms|timed out|net::ERR_|^Applier error:", re.I)),
+    # not a login or CAPTCHA problem, although the sign-in step reported it (older reasons say "Could not sign in" for these too)
+    ("account", "Account exists", ACCOUNT_EXISTS_REASON),
+    ("resume", "Résumé fit / upload", re.compile(r"^(Could not sign in|Application form on)\b.*(drag and drop|browse your files|drop (your )?files?|"
+                                                 r"upload (a|your) (file|resume|résumé|cv))", re.I | re.S)),
+    ("stall", "Step / Submit stalled", re.compile(r"^Application form on \S+ was not accepted|^Could not sign in\b.*(" + NOT_SIGN_IN_RX.pattern + ")",
+                                                 re.I | re.S)),
     ("access", "Sign-in / CAPTCHA", re.compile(r"captcha|bot-check|robot|sign[- ]?in|log ?in|create an account|portal account|"
                                               r"password|\bMFA\b|multi-factor|security code|verification (code|email)", re.I)),
     ("stall", "Step / Submit stalled", re.compile(r"no Next or Submit|locate the (Submit|Next)|gave up after \d+ form pages|"
@@ -58,7 +67,7 @@ BLOCKER_KINDS = [   # triage groups; first match wins (the ORDER of this list is
     ("question", "Questions", re.compile(r"not covered by profile|question|required (GPA|portfolio|cover letter|middle)", re.I)),
     ("resume", "Résumé fit / upload", re.compile(r"résumé|resume", re.I)),
 ]
-KIND_ORDER = ("visa", "unconfirmed", "question", "ai", "access", "timeout", "stall", "resume", "closed", "other")  # chip order
+KIND_ORDER = ("visa", "unconfirmed", "question", "ai", "access", "account", "timeout", "stall", "resume", "closed", "other")  # chip order
 KIND_LABELS = {k: label for k, label, _ in BLOCKER_KINDS} | {"other": "Other"}
 RISK_KINDS = {"visa": "Visa / Auth — your answer needed", "unconfirmed": "Submit unconfirmed — check before resubmitting"}
 
@@ -389,8 +398,15 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
     shown_of = len(jobs)
     jobs = jobs[:TAB_LIMIT]
     if kind == "visa":
+        waiting = visa_queue.pending()
         for j in jobs:
-            j["visa"] = _visa_ctx(j)
+            j["visa"] = _visa_ctx(j, waiting)
+    if kind in QUESTION_KINDS:
+        saved = question_queue.answers_for(0)            # reusable answers, read once for the whole list
+        for j in jobs:
+            j["ask"] = _question_ctx(j, saved)
+    if name == "needs":
+        _add_handoffs(jobs)
     approved = approved_sites()
     rvs = _latest_resumes([j["id"] for j in jobs]) if name in ("needs", "applied") else {}
     links = _email_links([j["id"] for j in jobs]) if name == "applied" else {}
@@ -405,6 +421,7 @@ def partial_tab(request: Request, name: str, q: str = "", outcome: str = "", sou
         "jobs": jobs, "tab": name, "outcome": outcome, "oc": outcome_counts() if name == "applied" else {},
         "outcomes": db.OUTCOMES, "tailor_mode": _tailor_mode(), "kinds": kinds,
         "kind": kind, "total": total, "shown_of": shown_of, "risk_kinds": RISK_KINDS,
+        "reusable": question_queue.reusable() if name == "needs" and kind == "question" else [],
         **(_invites_ctx(q, outcome, source) if name == "applied" else {"untracked": [], "ignore_rules": []})})
 
 
@@ -613,8 +630,23 @@ def approve(site: str = Form(...)):
     return HTMLResponse(f'<span class="text-emerald-600 font-medium">“{site}” approved for live ✓</span>')
 
 
+def _in_handoff(job_id: int) -> bool:
+    """A "Solve it now" window is working on this job: its result would overwrite any status set here meanwhile."""
+    active = lambda: (handoff.latest([job_id]).get(job_id) or {}).get("state") in handoff.ACTIVE
+    if not active():
+        return False
+    handoff.reap()                  # a dead one doesn't hold the job
+    return active()
+
+
+def _refuse_in_handoff(job_id: int):
+    return HTMLResponse('<span class="text-amber-600">“Solve it now” is working on this job. Cancel it or let it finish first.</span>') if _in_handoff(job_id) else None
+
+
 @app.post("/jobs/{job_id}/mark-applied", response_class=HTMLResponse)
 def mark_applied(job_id: int):
+    if (no := _refuse_in_handoff(job_id)):
+        return no
     db.update_job(job_id, status="MANUALLY_APPLIED", applied_at=db.now())
     return HTMLResponse('<span class="text-emerald-600 font-medium">Marked applied ✓</span>')
 
@@ -628,7 +660,7 @@ def _refuse_excluded(job_id: int):
 @app.post("/jobs/{job_id}/retry", response_class=HTMLResponse)
 def retry(job_id: int):
     """After you fixed the blocker (verified an email, stored the Keychain password, ...): queue it for the applier again."""
-    if (no := _refuse_excluded(job_id)):
+    if (no := _refuse_excluded(job_id) or _refuse_in_handoff(job_id)):
         return no
     db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
     return HTMLResponse('<span class="text-sky-600 font-medium">Queued for next run ✓</span>')
@@ -649,14 +681,26 @@ def restore(job_id: int):
 @app.post("/jobs/{job_id}/dismiss", response_class=HTMLResponse)
 def dismiss(job_id: int):
     """Not worth applying / not eligible: hide it from Needs Me (kept in the DB)."""
+    if (no := _refuse_in_handoff(job_id)):
+        return no
     db.update_job(job_id, status="DISMISSED")
     return HTMLResponse('<span class="text-slate-500 font-medium">Dismissed</span>')
 
 
-def _visa_ctx(j: dict) -> dict:
-    """The answer form of one Visa / Auth job: its questions, what else blocks it, and why it can't be queued (if so)."""
+def _visa_ctx(j: dict, waiting: dict | None = None) -> dict:
+    """The answer form of one Visa / Auth job: its questions, what else blocks it, and why it can't be queued (if so).
+    `waiting` (visa_queue.pending()): also which other pending jobs ask each question in the identical way."""
     qs = visa_queue.questions(j["id"], j.get("blocker_reason") or "")
+    names = {}
+    if any(q["copied_from"] for q in qs):
+        with db.connect() as c:
+            names = {q["copied_from"]: (c.execute("SELECT company FROM jobs WHERE id=?", (q["copied_from"],)).fetchone() or [None])[0]
+                     for q in qs if q["copied_from"]}
     for q in qs:
+        q["copied_name"] = (names.get(q["copied_from"]) or "another job") if q["copied_from"] else ""
+        same = [t for t in (waiting or {}).get(visa_queue.signature(q), []) if t["job_id"] != j["id"]]
+        q["same"] = [t["company"] for t in same if not t["own"]]
+        q["same_own"] = sum(t["own"] for t in same)
         q["choices"] = [o for o in q["options"] if not claims_unrestricted_work_auth(o)]
         q["hidden"] = [o for o in q["options"] if claims_unrestricted_work_auth(o)]
         if q["kind"] == "checkbox":
@@ -668,7 +712,9 @@ def _visa_ctx(j: dict) -> dict:
 
 @app.post("/jobs/{job_id}/visa-answers", response_class=HTMLResponse)
 async def visa_answers(request: Request, job_id: int):
-    """Save YOUR work-authorization answers for this one job; 'queue' also hands the job back to the applier."""
+    """Save YOUR work-authorization answers for this job. 'queue' also hands it back to the applier. Only for the questions you
+    ticked (copy:<key>), the answer is also saved on the other pending jobs that ask the identical question; 'queue_all'
+    queues those too, each only if nothing else blocks it."""
     form = await request.form()
     with db.connect() as c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -677,17 +723,117 @@ async def visa_answers(request: Request, job_id: int):
     j = dict(row)
     given = {k[2:]: str(v) for k, v in form.items() if k.startswith("q:")}
     err = visa_queue.save(job_id, j["blocker_reason"] or "", given)
-    j["visa"] = _visa_ctx(j)
-    msg = err or "Saved for this job only."
-    if not err and form.get("then") == "queue":
+    then, ticked = form.get("then"), {k[5:] for k in form if k.startswith("copy:")}
+    msg, others = err or "Saved for this job only.", ""
+    if not err and ticked:
+        res = visa_queue.copy_to_pending(job_id, j["blocker_reason"] or "", ticked)
+        msg = "Saved."
+        others = _visa_copied_text(res, _queue_visa_jobs(res["copied"]) if then == "queue_all" else None)
+    elif not err and then == "queue_all":
+        others = "Nothing was copied: tick the questions to copy first."
+    j["visa"] = _visa_ctx(j, visa_queue.pending())
+    if _in_handoff(job_id):
+        j["visa"]["stop"] = "open in “Solve it now”"
+    if not err and then in ("queue", "queue_all"):
         if j["visa"]["stop"]:
             err = msg = f"Saved, but not queued: this job is {j['visa']['stop']}. Check it yourself."
         elif not j["visa"]["qs"] or any(not q["answer"] for q in j["visa"]["qs"]):
             err = msg = "Saved, but not queued: answer every question first."
         else:
             db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
+            return HTMLResponse('<span class="text-sky-600 font-medium">Saved and queued: Hiko fills in the rest on the next run ✓</span>'
+                                + (f'<div class="meta">{escape(others)}</div>' if others else ""))
+    return templates.TemplateResponse(request, "_visa_form.html", {"j": j, "msg": f"{msg} {others}".strip(), "err": bool(err)})
+
+
+def _queue_visa_jobs(ids: set[int]) -> dict[str, int]:
+    """Queue the jobs that just received a copied answer, each only when nothing else holds it. {"queued" or why not: count}"""
+    out: dict[str, int] = {}
+    for i in sorted(ids):
+        with db.connect() as c:
+            row = c.execute("SELECT * FROM jobs WHERE id=? AND status='NEEDS_YOU'", (i,)).fetchone()
+        v = _visa_ctx(dict(row)) if row else None
+        if v is None:
+            why = "no longer in Needs Me"
+        elif v["stop"]:
+            why = v["stop"]
+        elif v["other"]:
+            why = "also blocked by something else"
+        elif not v["qs"] or any(not q["answer"] for q in v["qs"]):
+            why = "other questions unanswered"
+        else:
+            with db.connect() as c:          # only if it is still exactly the job that was checked
+                n = c.execute("UPDATE jobs SET status='ELIGIBLE', blocker_reason=NULL, updated_at=? WHERE id=? AND status='NEEDS_YOU' "
+                              "AND blocker_reason IS ?", (db.now(), i, row["blocker_reason"])).rowcount
+            why = "queued" if n else "no longer in Needs Me"
+        out[why] = out.get(why, 0) + 1
+    return out
+
+
+def _visa_copied_text(res: dict, queued: dict[str, int] | None) -> str:
+    jobs = lambda n: f"{n} other pending job{'' if n == 1 else 's'}"
+    out = f"Copied to {jobs(len(res['copied']))}." if res["copied"] else "Nothing was copied to other jobs."
+    if res["kept"]:
+        out += f" {len(res['kept'])} kept the answer you gave there."
+    if queued is not None and res["copied"]:
+        out += f" Queued {queued.pop('queued', 0)} of them."
+        if queued:
+            out += " Not queued: " + ", ".join(f"{n} {why}" for why, n in queued.items()) + "."
+    return out
+
+
+QUESTION_KINDS = ("question", "ai", "visa")      # groups whose jobs can also hold ordinary questions
+
+
+def _question_ctx(j: dict, saved: dict | None = None) -> dict:
+    """The answer form of one job's ordinary questions: what else blocks it, and why it can't be queued (if so)."""
+    blocker = j.get("blocker_reason") or ""
+    qs = question_queue.questions(j["id"], blocker, saved)
+    return {"qs": qs, "visa": sum(not q["answer"] for q in visa_queue.questions(j["id"], blocker)),
+            "other": sum(1 for r in blocker.split(" | ") if r.strip() and not visa_queue.parse(r) and not question_queue.parse(r)) if qs else 0,
+            "stop": "at an excluded company" if job_excluded(j) else rerun_skip(blocker, j.get("run_log"))}
+
+
+@app.post("/jobs/{job_id}/question-answers", response_class=HTMLResponse)
+async def question_answers(request: Request, job_id: int):
+    """Save YOUR answers to this job's questions ('all' = also reuse them); 'queue' also hands the job back to the applier."""
+    form = await request.form()
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None or row["status"] != "NEEDS_YOU":
+        return HTMLResponse('<span class="text-amber-600">This job is no longer in Needs Me — reload the page.</span>')
+    j = dict(row)
+    # every shown question is named in "k": one whose choices are all unticked sends nothing else
+    keys = dict.fromkeys([str(k) for k in form.getlist("k")] + [k[2:] for k in form if k.startswith("q:")])
+    given = {k: "\n".join(str(v) for v in form.getlist(f"q:{k}")) for k in keys}
+    everywhere = {str(k) for k in form.getlist("all")}
+    err = question_queue.save(job_id, j["blocker_reason"] or "", given, everywhere)
+    a = j["ask"] = _question_ctx(j)
+    if _in_handoff(job_id):
+        a["stop"] = "open in “Solve it now”"
+    msg = err or ("Saved. Reused wherever this exact question comes up." if any(given.get(k) for k in everywhere) else "Saved for this job only.")
+    if not err and form.get("then") == "queue":
+        if a["stop"]:
+            err = msg = f"Saved, but not queued: this job is {a['stop']}. Check it yourself."
+        elif a["visa"]:
+            err = msg = "Saved, but not queued: its Visa / Auth questions still need your answers."
+        elif any(q["refused"] for q in a["qs"]):
+            err = msg = "Saved, but not queued: one question can't be answered from here. Finish this application yourself."
+        elif not a["qs"] or any(not (q["answer"] or q["reused"]) for q in a["qs"]):
+            err = msg = "Saved, but not queued: answer every question first."
+        elif any(q["family"] == question_queue.BOX and (q["answer"] or q["reused"]) == question_queue.NO for q in a["qs"]):
+            err = msg = "Saved, but not queued: the form requires a box you left unticked."
+        else:
+            db.update_job(job_id, status="ELIGIBLE", blocker_reason=None)
             return HTMLResponse('<span class="text-sky-600 font-medium">Saved and queued: Hiko fills in the rest on the next run ✓</span>')
-    return templates.TemplateResponse(request, "_visa_form.html", {"j": j, "msg": msg, "err": bool(err)})
+    return templates.TemplateResponse(request, "_question_form.html", {"j": j, "ask_msg": msg, "ask_err": bool(err)})
+
+
+@app.post("/questions/forget", response_class=HTMLResponse)
+def forget_answer(request: Request, reuse_id: int = Form(...), q: str = Form(""), source: str = Form("")):
+    """Delete one reusable answer, then show the Questions group again."""
+    question_queue.forget(reuse_id)
+    return partial_tab(request, "needs", q=q, source=source, kind="question")
 
 
 @app.post("/needs/rerun", response_class=HTMLResponse)
@@ -706,7 +852,7 @@ def rerun_needs():
             ids.append(r["id"])
     if not ids:
         return HTMLResponse('<span class="text-amber-600">Nothing to re-run: every Needs Me job is closed, possibly submitted, '
-                            'locked, behind a CAPTCHA, on LinkedIn or not eligible.</span>')
+                            'locked, waiting on an existing account, behind a CAPTCHA, on LinkedIn or not eligible.</span>')
     # rows stay in Needs Me (with their reasons) until the applier actually re-processes them
     mode = get_mode()
     _start([str(ROOT / "applier.py"), "--live" if mode == "live" else "--dry-run", "--ids", ",".join(map(str, ids))],
@@ -714,6 +860,70 @@ def rerun_needs():
     skipped = ", ".join(f"{n} {why}" for why, n in kept.items())
     return HTMLResponse(f'<span class="text-emerald-600">Re-running {len(ids)} job(s) in {"LIVE" if mode == "live" else "dry-run"} mode'
                         f'{f" (left alone: {skipped})" if skipped else ""} — runs headless.</span>')
+
+
+def _handoff_refusal(j: dict) -> str | None:
+    """Why this job gets no "Solve it now", or None. Only sign-in / CAPTCHA jobs, and never one that may have been submitted."""
+    if j["status"] != "NEEDS_YOU" or blocker_kind(j.get("blocker_reason"))[0] != "access" or not j.get("apply_url"):
+        return "This job is not waiting on a sign-in or CAPTCHA."
+    if MAYBE_SUBMITTED_RX.search(f"{j.get('blocker_reason') or ''}\n{j.get('run_log') or ''}"):
+        return "This application may already have been submitted: check the site yourself."
+    return job_excluded(j)
+
+
+def _add_handoffs(jobs: list[dict]):
+    """Jobs in Needs Me: the "Solve it now" button, or the live status of a hand-off that is under way."""
+    handoff.reap()
+    last = handoff.latest()
+    for j in jobs:
+        h = last.get(j["id"])
+        active = h if h and h["state"] in handoff.ACTIVE else None
+        if active or not _handoff_refusal(j):
+            j["handoff"] = {"h": active, "live": get_mode() == "live"}
+
+
+def _handoff_view(request: Request, job_id: int, msg: str = ""):
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None:
+        return HTMLResponse("not found", status_code=404)
+    j, h = dict(row), handoff.latest([job_id]).get(job_id)
+    j["handoff"] = {"h": h, "live": get_mode() == "live", "again": not _handoff_refusal(j)}
+    return templates.TemplateResponse(request, "_handoff.html", {"j": j, "msg": msg})
+
+
+@app.get("/jobs/{job_id}/handoff", response_class=HTMLResponse)
+def handoff_status(request: Request, job_id: int):
+    handoff.reap()
+    return _handoff_view(request, job_id)
+
+
+@app.post("/jobs/{job_id}/handoff", response_class=HTMLResponse)
+def handoff_start(request: Request, job_id: int):
+    """You asked for it: ONE visible window for this job. You clear the CAPTCHA / sign-in, the applier does the rest."""
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None:
+        return HTMLResponse("not found", status_code=404)
+    if (no := _handoff_refusal(dict(row))):
+        return _handoff_view(request, job_id, no)
+    live = get_mode() == "live"
+    if live and db.live_applied_today() >= DAILY_LIVE_CAP:
+        return _handoff_view(request, job_id, f"Today's limit of {DAILY_LIVE_CAP} live applications is reached.")
+    if running() or (hid := handoff.begin(job_id)) is None:
+        return _handoff_view(request, job_id, "Another run is already using the browser. Wait for it to finish, then try again.")
+    if _start([str(ROOT / "applier.py"), "--handoff", str(job_id), "--live" if live else "--dry-run"], capture_stdout=True,
+              banner="=== solve it now: one job, visible window ==="):
+        handoff.set_pid(hid, _proc.pid)
+        return _handoff_view(request, job_id)
+    handoff.move(hid, "failed", "Another run is already using the browser.")
+    return _handoff_view(request, job_id, "Another run is already using the browser. Wait for it to finish, then try again.")
+
+
+@app.post("/jobs/{job_id}/handoff/cancel", response_class=HTMLResponse)
+def handoff_cancel(request: Request, job_id: int):
+    handoff.cancel(job_id)
+    return _handoff_view(request, job_id)
 
 
 @app.post("/run", response_class=HTMLResponse)

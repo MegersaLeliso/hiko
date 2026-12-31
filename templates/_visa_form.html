@@ -1,4 +1,5 @@
-{# Your own answers to one job's work-authorization questions. Nothing is pre-selected; swapped in place on save. #}
+{# Your own answers to one job's work-authorization questions. Nothing is pre-selected, and copying an answer to other jobs is
+   never ticked for you; swapped in place on save. #}
 <form id="visa-{{ j.id }}" class="visa" hx-post="/jobs/{{ j.id }}/visa-answers" hx-target="this" hx-swap="outerHTML">
   {% for q in j.visa.qs %}
   <fieldset class="visa-q">
@@ -18,6 +19,11 @@
       {% if q.kind == 'combobox' %}<div class="meta">This is a drop-down. If your text isn't exactly one of its options, the job comes back here with the options listed.</div>{% endif %}
       {% if q.options_text %}<div class="meta">Options on the form: {{ q.options_text }}</div>{% endif %}
     {% endif %}
+    {% if q.copied_name %}<div class="meta">Copied from {{ q.copied_name }}. Change it here and it becomes this job's own answer.</div>{% endif %}
+    {% if q.same %}
+    <label class="visa-copy"><input type="checkbox" name="copy:{{ q.key }}" value="1"> Also use my answer for {{ q.same|length }} other pending job{{ 's' if q.same|length > 1 }} with this identical question</label>
+    <details class="more"><summary><span class="more-link">which jobs</span></summary><div class="meta">{{ q.same | join(' · ') }}{% if q.same_own %}<br>{{ q.same_own }} more already {{ 'have' if q.same_own > 1 else 'has' }} your own answer and won't change.{% endif %}</div></details>
+    {% endif %}
     {% if q.hidden %}<div class="meta">Not offered, because it claims permanent or unrestricted authorization: {{ q.hidden | join(' · ') }}</div>{% endif %}
   </fieldset>
   {% endfor %}
@@ -26,6 +32,7 @@
     <button type="submit" class="btn btn-sm">Save</button>
     {% if j.visa.stop %}<span class="meta">Can't be queued: {{ j.visa.stop }}</span>
     {% else %}<button type="submit" name="then" value="queue" class="btn btn-sm btn-primary" title="The next run fills in the rest and, in live mode, submits it">Save and queue</button>{% endif %}
+    {% if j.visa.qs | selectattr('same') | list %}<button type="submit" name="then" value="queue_all" class="btn btn-sm" title="Copies the answers you ticked, then queues this job and every one of those jobs that has nothing else blocking it. In live mode the next run submits them.">Save and queue all matching</button>{% endif %}
     {% if msg %}<span class="text-sm {{ 'text-amber-600' if err else 'text-emerald-600' }}" role="status">{{ msg }}</span>{% endif %}
   </div>
 </form>

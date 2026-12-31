@@ -1,0 +1,20 @@
+{# "Solve it now": you clear the CAPTCHA / sign-in in a visible window, the applier resumes. Polls while a hand-off is active. #}
+{% set h = j.handoff.h %}{% set on = h and h.state in ('starting', 'waiting', 'solved', 'resuming') %}
+<div id="handoff-{{ j.id }}" class="handoff mt-2 text-sm" {% if on %}hx-get="/jobs/{{ j.id }}/handoff" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+{% if on %}
+  <span role="status">
+    {% if h.state == 'starting' %}Opening Chrome and filling the form up to the CAPTCHA or sign-in…
+    {% elif h.state == 'waiting' %}<b>Your turn:</b> {{ h.detail }}. Finish it in the Chrome window; Hiko notices and carries on.{% if h.deadline %} Waiting until {{ h.deadline | local('%I:%M %p') }}.{% endif %}
+    {% else %}Done, thanks. Hiko is filling in the rest…{% endif %}
+  </span>
+  <button hx-post="/jobs/{{ j.id }}/handoff/cancel" hx-target="#handoff-{{ j.id }}" hx-swap="outerHTML" class="btn btn-sm">Cancel</button>
+{% else %}
+  {% if msg %}<div class="text-amber-600" role="status">{{ msg }}</div>
+  {% elif h %}<div class="{{ 'text-emerald-600' if h.state == 'done' else 'text-amber-600' }}" role="status">{{ h.detail }}</div>{% endif %}
+  {% if j.handoff.again is not defined or j.handoff.again %}
+  <button hx-post="/jobs/{{ j.id }}/handoff" hx-target="#handoff-{{ j.id }}" hx-swap="outerHTML" class="btn btn-sm"
+          title="You clear the CAPTCHA or sign-in; Hiko fills in the rest"
+          hx-confirm="Open a visible Chrome window for this job? Hiko fills the form up to the CAPTCHA or sign-in, you finish that step, and Hiko then {{ 'fills in the rest and SUBMITS the application (Live mode)' if j.handoff.live else 'fills in the rest without submitting (Dry-run mode)' }}.">Solve it now</button>
+  {% endif %}
+{% endif %}
+</div>
