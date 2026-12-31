@@ -1,0 +1,22 @@
+{# The bar above the lists: a hand-off under way (on every tab) and then its result. Script: "hand-off" in index.html. #}
+{% set h = ho.h %}
+<div id="handoff-bar" data-stage="{{ ho.stage if j else '' }}" data-job="{{ j.id if j else '' }}" data-tab="{{ ('needs' if j.status == 'NEEDS_YOU' else 'applied') if j else '' }}"
+     hx-get="/partials/handoff{% if j and ho.on %}?hid={{ h.id }}&v={{ ho.v | urlencode }}{% endif %}" hx-swap="outerHTML"
+     hx-trigger="handoff-changed from:body{% if j and ho.on %}, every 2s{% endif %}">
+{% if j %}
+<div class="ho-bar {{ '' if ho.on else 'ok' if h.state == 'done' and j.status != 'NEEDS_YOU' else 'warn' }}">
+  <div class="ho-what"><b>{{ j.company }}</b> · {{ j.title }}
+    <span class="ho-time num" {% if ho.on %}data-since="{{ ho.since }}"{% endif %} aria-hidden="true">{{ ho.elapsed }}</span>
+    <div role="status">{% if ho.on %}{% include "_handoff_text.html" %}{% else %}{{ h.detail }}{% endif %}</div>
+    {% if not ho.on %}<div class="ho-dirty meta" hidden>You have unsaved answers below, so the list was not reloaded. “Back to dashboard” reloads it.</div>{% endif %}
+  </div>
+  <div class="ho-acts">
+  {% if ho.on %}{% include "_handoff_buttons.html" %}
+  {% else %}
+    <button type="button" class="btn btn-sm btn-primary" onclick="handoffBack(true)" title="Reload the list this job is in now">Back to dashboard</button>
+    <button hx-get="/partials/handoff" hx-target="#handoff-bar" hx-swap="outerHTML" class="btn btn-sm">Close</button>
+  {% endif %}
+  </div>
+</div>
+{% endif %}
+</div>

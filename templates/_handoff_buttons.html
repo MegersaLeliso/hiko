@@ -1,0 +1,4 @@
+{% if ho.stage == 'you' %}<button hx-post="/jobs/{{ j.id }}/handoff/resume" hx-target="this" hx-swap="none" class="btn btn-sm btn-primary"
+          title="Hiko normally notices by itself. Press this if it doesn't.">I've finished it: resume</button>{% endif %}
+    <button hx-post="/jobs/{{ j.id }}/handoff/cancel" hx-target="this" hx-swap="none" class="btn btn-sm"
+          {%- if ho.h.submitted %} title="Submit was already clicked: cancelling doesn't undo it"{% endif %}>Cancel</button>

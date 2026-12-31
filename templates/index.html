@@ -54,6 +54,7 @@
              hx-trigger="input changed delay:300ms, search" hx-get="/partials/tab/needs" hx-target="#tab-body" hx-sync="#tab-body:replace"
              hx-on::config-request="event.detail.path='/partials/tab/'+currentTab()">
     </div>
+    <div id="handoff-bar" hx-get="/partials/handoff" hx-trigger="load, handoff-changed from:body" hx-swap="outerHTML"></div>
     <div id="tab-body" class="mt-4" hx-get="/partials/tab/needs" hx-trigger="load" hx-sync="this:replace" aria-live="polite"></div>
   </main>
 <script>
@@ -91,6 +92,48 @@ document.addEventListener('htmx:afterSwap', e => {
   const v = e.detail.target.querySelector('[data-view]');
   if (v && v.dataset.view !== currentTab()) goTab(currentTab());   // a late answer for another tab: load the selected one
 });
+// ---- hand-off ("Solve it now"): elapsed time, and coming back here when Hiko is done. Hiko's window is a separate Chrome, and a
+// page may not take the focus from another window, so focus() is only a try: the tab title says it, and any return refreshes.
+const HOME_TITLE = document.title;
+let lastStage = '';
+document.addEventListener('input', e => { const f = e.target.closest('#tab-body form'); if (f) f.dataset.dirty = '1'; });   // saving replaces the form
+setInterval(() => document.querySelectorAll('[data-since]').forEach(el => {
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - el.dataset.since));
+  el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}), 1000);
+function handoffBar() { return document.getElementById('handoff-bar'); }
+function reloadList() {              // same tab, group and search as now
+  const on = document.querySelector('#tab-body .chip.on');
+  if (on) htmx.trigger(on, 'click'); else goTab(currentTab());
+}
+function handoffBack(show) {
+  window.focus();
+  if (!show) return;
+  document.title = HOME_TITLE;
+  if (handoffBar().dataset.tab === currentTab()) reloadList(); else goTab(handoffBar().dataset.tab);
+}
+document.addEventListener('htmx:afterSettle', () => {
+  const stage = (handoffBar() || {dataset: {}}).dataset.stage;
+  if (stage === lastStage) return;
+  if (stage === 'you') document.title = '● Your turn – ' + HOME_TITLE;
+  else if (stage === 'submitting') { document.title = 'Submitting… – ' + HOME_TITLE; handoffBack(false); }
+  else if (!stage || stage === 'filling' || stage === 'resuming') document.title = HOME_TITLE;
+  lastStage = stage;
+});
+document.addEventListener('handoff-finished', () => {
+  document.title = document.hasFocus() ? HOME_TITLE : '✓ Hiko is back – ' + HOME_TITLE;
+  handoffBack(false);
+  htmx.trigger('#stats', 'load');
+  if (document.querySelector('#tab-body form[data-dirty]')) handoffBar().querySelector('.ho-dirty').hidden = false;      // never throw away answers you were typing
+  else reloadList();
+});
+function handoffLook() {             // timers in a hidden tab are slowed down: look at once when you come back
+  if (document.hidden) return;
+  if (handoffBar().dataset.stage && handoffBar().querySelector('[data-since]')) htmx.trigger(document.body, 'handoff-changed');
+  else document.title = HOME_TITLE;
+}
+window.addEventListener('focus', handoffLook);
+document.addEventListener('visibilitychange', handoffLook);
 function currentTab() {
   const t = document.querySelector('.tab.is-active');
   return t ? t.dataset.tab : 'needs';

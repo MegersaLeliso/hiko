@@ -225,6 +225,16 @@ overlaps another bot process.
   you clear the CAPTCHA, login or MFA step, Hiko notices and fills in the rest in the current Dry-run / Live mode (`handoff.py`).
   It waits `HANDOFF_TIMEOUT_S` (10 minutes) per step, can be cancelled, and is never offered for a possibly submitted job.
   No other run opens a window.
+  * **On the dashboard:** no browser pop-up. In Live mode the job's card first warns that this submits, and the server opens nothing until
+    you accept that. The card, and a bar above the lists on every tab, then show the step, the elapsed time and Cancel. "I've finished
+    it: resume" is for when Hiko doesn't notice by itself; a CAPTCHA that is still there is not skipped.
+  * **Separate window:** the job opens as a tab in Hiko's own Chrome (Playwright `launch_persistent_context` on `browser_session`), never in
+    the window that shows the dashboard. That one belongs to another Chrome process and profile, which Playwright can't join: Chrome
+    refuses remote debugging (CDP) on your everyday profile. The dashboard isn't opened inside Hiko's window either, because the
+    sign-in detection reads every tab there. Your dashboard tab stays open and is never navigated.
+  * **Coming back:** Hiko's window closes when the job ends. The dashboard reloads its counters and list by itself (not over answers you
+    are typing), says so in the tab title and tries to take the focus. Browsers usually block that last part, so the bar keeps the
+    result with a "Back to dashboard" button, and the page checks for news whenever you return to it.
 * Portal passwords live in the macOS Keychain.
 * The Gemini key for the AI helper is read from `GEMINI_API_KEY`, else the Keychain
   (`security add-generic-password -U -s hiko-gemini-api-key -a hiko -w`). The dashboard runs under launchd, which
