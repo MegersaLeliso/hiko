@@ -122,25 +122,62 @@ dashboard._start = lambda cmd, **k: started.append(cmd) or True
 client = TestClient(dashboard.app, raise_server_exceptions=False)
 page = client.get("/partials/tab/needs").text
 ok(page.count("Solve it now</button>") == 1 and 'hx-post="/jobs/1/handoff"' in page, "the button is offered for the plain CAPTCHA job only")
-ok("visible Chrome window" in page and "without submitting" in page, "it asks first and says what will happen")
+row = page[page.index('id="handoff-1"'):][:900]
+ok("hx-confirm" not in row and "nothing is submitted" in row, "no browser pop-up; the button says what will happen")
 for i in (2, 3, 4, 5, 6):
     client.post(f"/jobs/{i}/handoff")
 ok(not started, "possibly submitted, excluded, question and existing-account jobs are refused by the server too")
 handoff.process_alive, real_alive = (lambda pid, job_id: True), handoff.process_alive
 r = client.post("/jobs/1/handoff").text
 ok(len(started) == 1 and started[0][1:] == ["--handoff", "1", "--dry-run"], "one job, current mode")
+ok("Dry-run: nothing is submitted" in r and "SUBMITS" not in r and "data-since=" in r and "Fill the form" in r, "the card: steps, elapsed time and mode")
 ok("every 2s" in r and "Cancel" in r and job(1)["status"] == "NEEDS_YOU", "live status with Cancel; the job stays in Needs Me")
 ok("already using the browser" in client.post("/jobs/1/handoff").text or len(started) == 1, "a second click starts nothing")
 ok("every 2s" in client.get("/partials/tab/needs").text, "reloading the page keeps the live status")
 h = handoff.latest()[1]
 handoff.move(h["id"], "waiting", "CAPTCHA required (reCAPTCHA)", "2026-12-30T23:00:00+00:00")
 ok("Your turn" in client.get("/jobs/1/handoff").text and "06:00 PM" in client.get("/jobs/1/handoff").text, "waiting: says what to do and until when")
+# the bar: the same hand-off on every tab; an unchanged poll replaces nothing
+import re as _re
+bar = client.get("/partials/handoff").text
+poll = _re.search(r'hx-get="(/partials/handoff[^"]+)"', bar)[1].replace("&amp;", "&")
+ok("Co1" in bar and "Your turn" in bar and 'data-stage="you"' in bar and "every 2s" in bar and f"hid={h['id']}" in poll, "the bar shows it on every tab")
+ok(client.get(poll).status_code == 204, "nothing new: 204, so the page (and keyboard focus) is left alone")
+card = _re.search(r'hx-get="(/jobs/1/handoff[^"]+)"', client.get("/jobs/1/handoff").text)[1]
+ok(client.get(card).status_code == 204, "…the job's card too")
+r = client.post("/jobs/1/handoff/resume")
+ok(handoff.latest()[1]["state"] == "solved" and r.headers["hx-trigger-after-settle"] == "handoff-changed" and client.get(poll).status_code == 200, "“I've finished it”: passed on, the bar updates")
+ok(not handoff.resume(1), "…once")
+handoff.move(h["id"], "resuming")
+with db.connect() as c:
+    c.execute("UPDATE handoffs SET submitted=1 WHERE id=?", (h["id"],))
+r = client.get(poll)
+ok('data-stage="submitting"' in r.text and "Don't submit it yourself" in r.text and "resume</button>" not in r.text and "undo" in r.text, "Submit clicked: “Submitting”, no resume button, Cancel says it can't undo it")
+with db.connect() as c:
+    c.execute("UPDATE handoffs SET submitted=0 WHERE id=?", (h["id"],))
+dashboard.get_mode = lambda: "live"
+real_cmd, handoff._command = handoff._command, lambda pid: "applier.py --handoff 1 --dry-run"
+ok("nothing is submitted" in client.get("/jobs/1/handoff").text, "the card shows the mode it was started in, not today's switch")
+handoff._command = real_cmd
+dashboard.get_mode = lambda: "dry"
 r = client.post("/jobs/1/handoff/cancel").text
 ok("every 2s" not in r and "You cancelled it" in r and "Solve it now" in r, "cancelled: polling stops, can be started again")
+r = client.get(poll)
+ok(r.headers["hx-trigger-after-settle"] == "handoff-finished" and "You cancelled it" in r.text and "Back to dashboard" in r.text and "every 2s" not in r.text
+   and 'data-tab="needs"' in r.text, "ended: the bar keeps the result, tells the page and offers “Back to dashboard”")
+ok("Co1" not in client.get("/partials/handoff").text, "a freshly loaded page shows no old result")
 dashboard.db.live_applied_today, real_today = (lambda: 10**6), db.live_applied_today
 dashboard.get_mode = lambda: "live"
-ok("limit" in client.post("/jobs/1/handoff").text and len(started) == 1, "live: the daily cap applies")
+ok("limit" in client.post("/jobs/1/handoff", data={"ok": "live"}).text and len(started) == 1, "live: the daily cap applies")
 db.live_applied_today = real_today
+r = client.post("/jobs/1/handoff").text
+ok(len(started) == 1 and "this SUBMITS the application" in r and "Not now" in r and not [x for x in handoff.latest().values() if x["state"] in handoff.ACTIVE],
+   "live: the warning comes first and nothing is opened, whatever page asked")
+ok(len(started) == 1 and "SUBMITS" in client.post("/jobs/1/handoff", data={"ok": "dry"}).text and len(started) == 1, "…only accepting that warning counts")
+r = client.post("/jobs/1/handoff", data={"ok": "live"}).text
+ok(len(started) == 2 and started[1][1:] == ["--handoff", "1", "--live"] and "Live mode:" in r, "…accepted: started live")
+handoff.cancel(1)
+started.pop()
 dashboard.running = lambda: True
 ok("already using the browser" in client.post("/jobs/1/handoff").text and len(started) == 1, "not while another run uses the browser")
 handoff.process_alive = real_alive
@@ -239,6 +276,24 @@ async def browser_checks():
         handoff.cancel(1)
         ok("cancelled" in await t and handoff.get(s.id)["state"] == "cancelled", "cancelled while waiting")
         s = fresh()
+        t = asyncio.ensure_future(wall())
+        await until(lambda: handoff.get(s.id)["state"] == "waiting")
+        handoff.resume(1)
+        await until(lambda: "still sees it" in (handoff.get(s.id)["detail"] or ""))
+        ok(not t.done() and handoff.get(s.id)["state"] == "waiting", "“I've finished it” with the CAPTCHA still there: not believed, keeps waiting")
+        handoff.cancel(1)
+        ok("cancelled" in await t, "…and Cancel still works")
+        s = fresh()
+
+        async def never():
+            return False
+        t = asyncio.ensure_future(s.wait(page, "sign-in", "Sign-in needed on x", never, []))
+        await until(lambda: handoff.get(s.id)["state"] == "waiting")
+        handoff.resume(1)
+        await t
+        ok(handoff.get(s.id)["state"] == "resuming", "“I've finished it” for a sign-in Hiko didn't notice: goes on")
+        handoff.cancel(1)
+        s = fresh()
 
         async def job_with_wall():
             return "NEEDS_YOU", {"blocker_reason": await wall()}
@@ -330,6 +385,32 @@ async def browser_checks():
         _, opener = await context("form", [], asked := [])
         await handoff.run(pw, 13, True, applier.run_applier, opener, log=lambda *_: None)
         ok(not asked, "--handoff without a click on the dashboard opens nothing")
+
+        # ---- the dashboard page's own script (htmx replaced by a recorder: no network)
+        page = await b.new_page()
+        await page.route("**/*", lambda r: r.fulfill(content_type="text/html", body=client.get("/").text) if r.request.url == "http://dash.test/" else r.abort())
+        await page.add_init_script("window.calls = []; window.htmx = {trigger: (el, ev) => calls.push((el.dataset && el.dataset.tab) || el.id || el.className || el)}; let focused = 0; window.focus = () => { window.calls.push('focus') }")
+        await page.goto("http://dash.test/")
+        ok(await page.evaluate("typeof handoffBack") == "function" and await page.locator("#handoff-bar").count() == 1, "the page loads with the bar's place and script")
+        put = """([stage, tab, extra]) => { document.getElementById('handoff-bar').outerHTML = `<div id="handoff-bar" data-stage="${stage}" data-tab="${tab}">${extra}<div class="ho-dirty" hidden></div></div>`;
+                 calls.length = 0; document.dispatchEvent(new CustomEvent('htmx:afterSettle')); }"""
+        await page.evaluate(put, ["you", "needs", f'<span data-since="{int(__import__("time").time()) - 65}"></span>'])
+        await page.wait_for_timeout(1200)
+        ok((await page.inner_text("[data-since]")).startswith("1:0") and "Your turn" in await page.title(), "elapsed time ticks; the tab title says it's your turn")
+        await page.evaluate(put, ["submitting", "needs", ""])
+        ok(await page.evaluate("calls") == ["focus"], "submitting: tries to come back")
+        done = "calls.length = 0; document.body.dispatchEvent(new CustomEvent('handoff-finished', {bubbles: true}))"
+        await page.evaluate(put, ["done", "applied", ""])
+        await page.evaluate(done)
+        ok(await page.evaluate("calls") == ["focus", "#stats", "needs"], "finished: comes back, counters and the open list reload")
+        await page.evaluate("calls.length = 0; handoffBack(true)")
+        ok(await page.evaluate("calls") == ["focus", "applied"], "“Back to dashboard”: opens the list the job is in now")
+        await page.evaluate("document.getElementById('tab-body').innerHTML = '<form><input id=ans></form>'")
+        await page.fill("#ans", "half an answer")
+        await page.evaluate(put, ["done", "needs", ""])
+        await page.evaluate(done)
+        ok(await page.evaluate("calls") == ["focus", "#stats"] and await page.input_value("#ans") == "half an answer" and not await page.evaluate("document.querySelector('.ho-dirty').hidden"),
+           "answers you are typing are never thrown away by the reload")
         await b.close()
 
 asyncio.run(browser_checks())

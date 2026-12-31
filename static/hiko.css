@@ -270,3 +270,21 @@ summary:focus-visible, .seg button:focus-visible, .btn-ghost:focus-visible { out
 .visa-q legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
 .visa-q label { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; cursor: pointer; }
 .visa-q .search { width: 100%; max-width: 32rem; }
+
+/* "Solve it now": the job's card and the bar above the lists */
+.ho-card { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 9px; background: var(--surface); padding: .6rem .75rem; display: grid; gap: .4rem; }
+.ho-ask { border-left-color: #e11d48; }
+.ho-top { display: flex; justify-content: space-between; gap: .75rem; align-items: baseline; }
+.ho-steps { display: flex; flex-wrap: wrap; gap: .2rem .9rem; font-size: .76rem; font-weight: 600; color: var(--ink-3, #6b6b76); }
+.ho-steps li::before { content: "○ "; }
+.ho-steps li.done { color: var(--ok); } .ho-steps li.done::before { content: "✓ "; }
+.ho-steps li.now { color: var(--accent); } .ho-steps li.now::before { content: "● "; }
+.ho-time { font-size: .8rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ho-live { color: var(--risk); }
+.ho-acts { display: flex; flex-wrap: wrap; gap: .4rem; }
+.ho-bar { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem;
+  background: var(--accent-soft); border: 1px solid var(--accent); border-radius: var(--radius); padding: .7rem .9rem; font-size: .875rem; }
+#handoff-bar { position: sticky; top: 8px; z-index: 20; }
+.ho-bar.ok { background: var(--ok-soft); border-color: var(--ok); }
+.ho-bar.warn { background: var(--surface); border-color: var(--warn); }
+.ho-what { flex: 1 1 22rem; min-width: 0; }

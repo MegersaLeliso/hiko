@@ -94,10 +94,34 @@ def cancel(job_id: int) -> bool:
     return bool(h) and move(h["id"], "cancelled", "You cancelled it.")
 
 
+def resume(job_id: int) -> bool:
+    """You pressed "I've finished it": for when Hiko doesn't notice by itself. wait() still checks that a CAPTCHA is really gone."""
+    h = latest([job_id]).get(job_id)
+    return bool(h) and move(h["id"], "solved", h["detail"], h["deadline"])
+
+
+def _command(pid: int | None) -> str:
+    return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout if pid else ""
+
+
 def process_alive(pid: int, job_id: int) -> bool:
     """Is this pid still OUR applier? (A finished child stays as a zombie, and pids are reused: check its command.)"""
-    r = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
-    return re.search(rf"--handoff {job_id}\b", r.stdout) is not None
+    return re.search(rf"--handoff {job_id}\b", _command(pid)) is not None
+
+
+def started_live(h: dict) -> bool | None:
+    """The mode this hand-off was really started in (the dashboard's switch may have moved since). None = can't tell."""
+    cmd = _command(h["pid"])
+    return True if "--live" in cmd else False if "--dry-run" in cmd else None
+
+
+def stage(h: dict) -> str:
+    """What to show: filling -> you -> resuming -> submitting, or the final state."""
+    if h["state"] == "waiting":
+        return "you"
+    if h["state"] in ACTIVE:
+        return "submitting" if h["submitted"] else "filling" if h["state"] == "starting" else "resuming"
+    return h["state"]
 
 
 def reap() -> int:
@@ -156,7 +180,8 @@ class Session:
         self._since, clear_since = time.monotonic(), None
         try:
             while True:
-                if get(self.id)["state"] != "waiting":
+                state = get(self.id)["state"]
+                if state not in ("waiting", "solved"):       # solved = you pressed "I've finished it" (resume)
                     raise self.stopped(what, "you cancelled the hand-off")
                 open_pages = [p for p in page.context.pages if not p.is_closed() and p.url not in ("", "about:blank")]
                 if not open_pages or (kind == "captcha" and page.is_closed()):
@@ -166,6 +191,12 @@ class Session:
                     clear = await gone()
                 except Exception:           # the page is navigating
                     clear = False
+                if state == "solved":
+                    if clear or kind != "captcha":           # a login still showing is simply waited for again
+                        break
+                    if not (move(self.id, "resuming") and
+                            move(self.id, "waiting", f"{what} — Hiko still sees it, so it can't go on yet", end.isoformat(timespec="seconds"))):
+                        raise self.stopped(what, "you cancelled the hand-off")
                 now = time.monotonic()
                 clear_since = (clear_since or now) if clear else None
                 if clear and now - clear_since >= SETTLE_S:
@@ -177,7 +208,7 @@ class Session:
         finally:
             self._human += time.monotonic() - self._since
             self._since = None
-        if not (move(self.id, "solved", what) and move(self.id, "resuming", "Filling in the rest of the application.")):
+        if not ((move(self.id, "solved", what) or get(self.id)["state"] == "solved") and move(self.id, "resuming", "Filling in the rest of the application.")):
             raise self.stopped(what, "you cancelled the hand-off")
         log.append("handoff cleared by you — carrying on")
 

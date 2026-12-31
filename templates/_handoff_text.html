@@ -1,0 +1,4 @@
+{% if ho.stage == 'filling' %}Opening Hiko's Chrome window and filling the form up to the CAPTCHA or sign-in…
+{%- elif ho.stage == 'you' %}<b>Your turn:</b> {{ ho.h.detail }}. Finish it in Hiko's Chrome window; Hiko notices and carries on.{% if ho.h.deadline %} Waiting until {{ ho.h.deadline | local('%I:%M %p') }}.{% endif %}
+{%- elif ho.stage == 'submitting' %}Submitting, and checking that the site confirms it. Don't submit it yourself.
+{%- else %}Done, thanks. Hiko is filling in the rest…{% endif %}

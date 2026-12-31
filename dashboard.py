@@ -14,7 +14,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
@@ -879,28 +879,67 @@ def _add_handoffs(jobs: list[dict]):
         h = last.get(j["id"])
         active = h if h and h["state"] in handoff.ACTIVE else None
         if active or not _handoff_refusal(j):
-            j["handoff"] = {"h": active, "live": get_mode() == "live"}
+            j["handoff"] = _handoff_ctx(active)
 
 
-def _handoff_view(request: Request, job_id: int, msg: str = ""):
+def _handoff_ctx(h: dict | None) -> dict:
+    """What the templates show. `v` changes whenever there is something new to show, so an unchanged poll is answered with 204."""
+    live = get_mode() == "live"
+    if not h:
+        return {"h": None, "live": live}
+    on = h["state"] in handoff.ACTIVE
+    if on and (mode := handoff.started_live(h)) is not None:
+        live = mode
+    start = datetime.fromisoformat(h["started_at"])
+    secs = max(0, int(((datetime.now(timezone.utc) if on else datetime.fromisoformat(h["updated_at"])) - start).total_seconds()))
+    return {"h": h, "live": live, "on": on, "stage": handoff.stage(h), "since": int(start.timestamp()), "elapsed": f"{secs // 60}:{secs % 60:02d}",
+            "v": f"{h['id']}.{h['state']}.{h['submitted'] or 0}.{h['updated_at']}"}
+
+
+def _handoff_view(request: Request, job_id: int, msg: str = "", ask: bool = False, v: str = ""):
     with db.connect() as c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
         return HTMLResponse("not found", status_code=404)
     j, h = dict(row), handoff.latest([job_id]).get(job_id)
-    j["handoff"] = {"h": h, "live": get_mode() == "live", "again": not _handoff_refusal(j)}
-    return templates.TemplateResponse(request, "_handoff.html", {"j": j, "msg": msg})
+    j["handoff"] = {**_handoff_ctx(h), "again": not _handoff_refusal(j)}
+    if v and v == j["handoff"].get("v"):
+        return Response(status_code=204)                 # nothing new: the card (and the focus on its buttons) stays as it is
+    r = templates.TemplateResponse(request, "_handoff.html", {"j": j, "msg": msg, "ask": ask})
+    if request.method == "POST":
+        r.headers["HX-Trigger-After-Settle"] = "handoff-changed"      # the bar at the top of the page looks at once
+    return r
+
+
+@app.get("/partials/handoff", response_class=HTMLResponse)
+def handoff_bar(request: Request, hid: int = 0, v: str = ""):
+    """The bar above the lists: the hand-off under way, on every tab. `hid`: the one this page was following, so its result is
+    shown once it ends; the event tells the page to come back and reload its list."""
+    handoff.reap()
+    h = next((x for x in handoff.latest().values() if x["state"] in handoff.ACTIVE), None) or (handoff.get(hid) if hid else None)
+    ctx, j = _handoff_ctx(h), None
+    if h:
+        if v and v == ctx["v"]:
+            return Response(status_code=204)
+        with db.connect() as c:
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (h["job_id"],)).fetchone()
+        j = dict(row) if row else None
+    r = templates.TemplateResponse(request, "_handoff_bar.html", {"j": j, "ho": ctx})
+    if j and not ctx["on"]:
+        r.headers["HX-Trigger-After-Settle"] = "handoff-finished"
+    return r
 
 
 @app.get("/jobs/{job_id}/handoff", response_class=HTMLResponse)
-def handoff_status(request: Request, job_id: int):
+def handoff_status(request: Request, job_id: int, v: str = ""):
     handoff.reap()
-    return _handoff_view(request, job_id)
+    return _handoff_view(request, job_id, v=v)
 
 
 @app.post("/jobs/{job_id}/handoff", response_class=HTMLResponse)
-def handoff_start(request: Request, job_id: int):
-    """You asked for it: ONE visible window for this job. You clear the CAPTCHA / sign-in, the applier does the rest."""
+def handoff_start(request: Request, job_id: int, ok: str = Form("")):
+    """You asked for it: ONE visible window for this job. You clear the CAPTCHA / sign-in, the applier does the rest.
+    In Live mode nothing opens until you accepted the warning on the page (ok=live), however the request got here."""
     with db.connect() as c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
@@ -910,19 +949,30 @@ def handoff_start(request: Request, job_id: int):
     live = get_mode() == "live"
     if live and db.live_applied_today() >= DAILY_LIVE_CAP:
         return _handoff_view(request, job_id, f"Today's limit of {DAILY_LIVE_CAP} live applications is reached.")
-    if running() or (hid := handoff.begin(job_id)) is None:
-        return _handoff_view(request, job_id, "Another run is already using the browser. Wait for it to finish, then try again.")
+    busy = "Another run is already using the browser. Wait for it to finish, then try again."
+    if running():
+        return _handoff_view(request, job_id, busy)
+    if live and ok != "live":
+        return _handoff_view(request, job_id, ask=True)
+    if (hid := handoff.begin(job_id)) is None:
+        return _handoff_view(request, job_id, busy)
     if _start([str(ROOT / "applier.py"), "--handoff", str(job_id), "--live" if live else "--dry-run"], capture_stdout=True,
               banner="=== solve it now: one job, visible window ==="):
         handoff.set_pid(hid, _proc.pid)
         return _handoff_view(request, job_id)
     handoff.move(hid, "failed", "Another run is already using the browser.")
-    return _handoff_view(request, job_id, "Another run is already using the browser. Wait for it to finish, then try again.")
+    return _handoff_view(request, job_id, busy)
 
 
 @app.post("/jobs/{job_id}/handoff/cancel", response_class=HTMLResponse)
 def handoff_cancel(request: Request, job_id: int):
     handoff.cancel(job_id)
+    return _handoff_view(request, job_id)
+
+
+@app.post("/jobs/{job_id}/handoff/resume", response_class=HTMLResponse)
+def handoff_resume(request: Request, job_id: int):
+    handoff.resume(job_id)
     return _handoff_view(request, job_id)
 
 
