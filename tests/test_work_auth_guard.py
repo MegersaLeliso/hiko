@@ -20,7 +20,7 @@ def ok(cond, name):
 
 answers._ai_answer = lambda f, p, choice: None
 P = json.loads((ROOT / "data" / "profile.example.json").read_text())
-P["work_authorization"] |= {"is_us_citizen_or_pr": False, "visa_status": "F-1 Student", "authorized_to_work_in_us": True,
+P["work_authorization"] |= {"is_us_citizen_or_pr": False, "visa_status": "Placeholder Visa", "authorized_to_work_in_us": True,
                             "requires_sponsorship_now_or_future": True, "cpt_eligible": True, "prior_cpt_opt_used": False}
 P["availability"] = {"start_date": "May 18, 2027", "start_date_iso": "2027-05-18", "start_month": "May", "start_year": "2027",
                      "start_month_year": "May 2027", "hours_per_week": 40}
@@ -100,7 +100,7 @@ ok("CPT" not in (a.note or ""), "“opt out” is not OPT")
 # ---- still answered from the profile (user 2026-12-25): needing CPT, and the visa type itself
 a = ask("Will you require CPT?")
 ok(a.action == "choice" and pick_option(YN, a.value) == "Yes", "“Will you require CPT?” is still Yes")
-ok("F-1" in str(ask("What kind of visa do you currently hold?", None).value), "visa type is still F-1")
+ok("Placeholder Visa" in str(ask("What kind of visa do you currently hold?", None).value), "visa type still comes from the profile")
 
 # ---- hours / earliest start: U.S. summer internships only
 HOURS = "Please confirm the number of hours per week you can work and be present in the office location (full-time is 40 hours per week)"

@@ -21,22 +21,22 @@ def ok(cond, name):
     fails += not cond
 
 
-ROLE = "Software Engineering Intern - Full-Stack (TypeScript/Next.js + Java/Spring Boot)"
+ROLE = "Software Engineering Intern - Sample Team (Language/Framework + Language/Framework)"
 db.init_db()
 now = db.now()
 with db.connect() as c:
-    for i, (status, outcome, co) in enumerate([("APPLIED", "interview", "TheInterviews"), ("APPLIED", "waiting", "Globex"),
+    for i, (status, outcome, co) in enumerate([("APPLIED", "interview", "TheWidgets"), ("APPLIED", "waiting", "Globex"),
                                                ("APPLIED", "rejected", "Initech")], start=1):
         c.execute("INSERT INTO jobs (id, source_url, company, title, status, outcome, created_at, updated_at, applied_at) "
                   "VALUES (?,?,?,?,?,?,?,?,?)", (i, f"s{i}", co, "Intern", status, outcome, now, now, now))
     # the three noisy ones from the Applied tab, plus a real unlinked invite and a linked email naming the same company
-    rows = [("t-inc", "[]", "interview", f"TheInterviews Inc. invited you to interview for {ROLE}", "Dec 4", now),
-            ("t-round", "[]", "interview", f"Megersa, your first-round interview for {ROLE} at TheInterviews", "Dec 4", now),
+    rows = [("t-inc", "[]", "interview", f"TheWidgets Inc. invited you to interview for {ROLE}", "Dec 4", now),
+            ("t-round", "[]", "interview", f"Sam, your first-round interview for {ROLE} at TheWidgets", "Dec 4", now),
             ("t-unknown", "[]", "interview", f"You're invited to interview for {ROLE.replace(' - ', ' — ')}", "Dec 5", now),
             ("m-acme", "[]", "interview", "Acme Labs invited you to interview for Software Engineering Intern", "Dec 7", now),
-            ("m-linked", "[1]", "interview", "Interview with TheInterviews", "Dec 6", now)]
+            ("m-linked", "[1]", "interview", "Interview with TheWidgets", "Dec 6", now)]
     c.executemany("INSERT INTO email_outcomes VALUES (?,?,?,?,?,?)", rows)
-    c.execute("INSERT INTO email_senders VALUES ('t-unknown', 'TheInterviews noreply@theinterviews.ai')")
+    c.execute("INSERT INTO email_senders VALUES ('t-unknown', 'TheWidgets noreply@thewidgets.example')")
     c.execute("INSERT INTO email_senders VALUES ('m-acme', 'Acme Recruiting <jobs@acmelabs.com>')")
 
 
@@ -55,10 +55,10 @@ before_counts, before = dashboard.outcome_counts(), snapshot()
 ok(set(keys()) == {"t-inc", "t-round", "t-unknown", "m-acme"}, "all four unlinked invites listed before any rule")
 
 # ---- helpers
-ok(et.sender_address("TheInterviews noreply@theinterviews.ai") == "noreply@theinterviews.ai", "sender address from 'name email'")
+ok(et.sender_address("TheWidgets noreply@thewidgets.example") == "noreply@thewidgets.example", "sender address from 'name email'")
 ok(et.sender_address("Acme <Jobs@AcmeLabs.com>") == "jobs@acmelabs.com", "sender address from 'name <email>', lowercased")
 ok(et.sender_address("No address") == "", "no address -> ''")
-ok(et.ignore_value("company", "TheInterviews Inc.") == et.ignore_value("company", "TheInterviews") == "theinterviews",
+ok(et.ignore_value("company", "TheWidgets Inc.") == et.ignore_value("company", "TheWidgets") == "thewidgets",
    "company rules ignore legal suffixes")
 ok(et.ignore_value("company", "Unknown company") == "", "the 'Unknown company' placeholder can't become a rule")
 ok(et.ignore_value("sender", " a ") == "", "too-short values are refused (would hide everything)")
@@ -71,15 +71,15 @@ for kind in ("domain", "subject"):
         ok(True, f"kind {kind!r} raises (only sender / company rules; subject substrings are too blunt)")
 
 # ---- company rule: catches the guessed company and the company named in a subject
-ok(et.add_ignore_rule("company", "TheInterviews Inc."), "ignore company")
-ok(et.add_ignore_rule("company", "theinterviews"), "adding the same rule again is harmless")
+ok(et.add_ignore_rule("company", "TheWidgets Inc."), "ignore company")
+ok(et.add_ignore_rule("company", "thewidgets"), "adding the same rule again is harmless")
 ok(len(et.ignore_rules()) == 1, "duplicate rule not stored twice")
-ok(set(keys()) == {"t-unknown", "m-acme"}, "company rule hides 'TheInterviews Inc.' and '... at TheInterviews'")
+ok(set(keys()) == {"t-unknown", "m-acme"}, "company rule hides 'TheWidgets Inc.' and '... at TheWidgets'")
 ok({u["key"]: bool(u["ignored"]) for u in et.untracked_invites(14, include_ignored=True)} ==
    {"t-inc": True, "t-round": True, "t-unknown": False, "m-acme": False}, "include_ignored reports which rule hides what")
 
 # ---- sender rule: catches the one with no company in its subject
-ok(et.add_ignore_rule("sender", "NoReply@TheInterviews.ai"), "ignore sender")
+ok(et.add_ignore_rule("sender", "NoReply@TheWidgets.example"), "ignore sender")
 ok(keys() == ["m-acme"], "sender rule hides the 'Unknown company' invite from that sender")
 
 # ---- undo a rule
@@ -91,15 +91,15 @@ ok(not et.remove_ignore_rule(rid), "removing an unknown rule -> False")
 # ---- rules never touch tracked applications or linked emails
 ok(dashboard.outcome_counts() == before_counts and snapshot() == before,
    "jobs, outcomes, email_outcomes and Keep/Remove choices unchanged")
-ok(et.ignored_by({"subject": "Interview with TheInterviews", "sender": "", "company": "TheInterviews"}, et.ignore_rules()),
+ok(et.ignored_by({"subject": "Interview with TheWidgets", "sender": "", "company": "TheWidgets"}, et.ignore_rules()),
    "sanity: the linked email's subject would match the company rule ...")
 with db.connect() as c:
     ok(c.execute("SELECT outcome FROM jobs WHERE id=1").fetchone()[0] == "interview",
-       "... yet the tracked TheInterviews application keeps its Interview outcome")
+       "... yet the tracked TheWidgets application keeps its Interview outcome")
 
 # ---- an email check re-recording a thread keeps it hidden and stores the sender for later rules
-et._remember({"key": "t-inc", "subject": f"TheInterviews Inc. invited you to interview for {ROLE}", "date": "Dec 4",
-              "sender": "TheInterviews <hello@theinterviews.ai>"}, [], "interview", False)
+et._remember({"key": "t-inc", "subject": f"TheWidgets Inc. invited you to interview for {ROLE}", "date": "Dec 4",
+              "sender": "TheWidgets <hello@thewidgets.example>"}, [], "interview", False)
 et._remember({"key": "m-new", "subject": "Please share your availability for an interview", "date": "Dec 8",
               "sender": "Hooli Talent talent@hooli.com"}, [], "interview", False)
 with db.connect() as c:
@@ -114,16 +114,16 @@ with db.connect() as c:
 with db.connect() as c:
     d = digest.collect(c, datetime.now(timezone.utc))
 subjects = [x.get("subject", "") for xs in d["new"].values() for x in xs]
-ok(not any("TheInterviews" in s or "You're invited" in s for s in subjects if "Interview with" not in s),
+ok(not any("TheWidgets" in s or "You're invited" in s for s in subjects if "Interview with" not in s),
    "digest skips ignored unlinked invites")
 ok(any("Acme Labs" in s for s in subjects) and any("availability" in s for s in subjects), "digest still lists the others")
 
 # ---- dashboard
 client = TestClient(dashboard.app)
 html = client.get("/partials/tab/applied").text
-ok("Acme Labs" in html and "TheInterviews Inc." not in html and "first-round" not in html, "Applied tab hides ignored invites")
-ok("Ignoring company “theinterviews” (2 hidden)" in html, "rule footer shows what each rule hides")
-ok("Ignoring sender “noreply@theinterviews.ai” (1 hidden)" in html, "sender rule listed with its hidden count")
+ok("Acme Labs" in html and "TheWidgets Inc." not in html and "first-round" not in html, "Applied tab hides ignored invites")
+ok("Ignoring company “thewidgets” (2 hidden)" in html, "rule footer shows what each rule hides")
+ok("Ignoring sender “noreply@thewidgets.example” (1 hidden)" in html, "sender rule listed with its hidden count")
 ok('"kind": "company", "outcome": "", "value": "Acme Labs"' in html and "from jobs@acmelabs.com" in html and
    '"kind": "sender", "outcome": "", "value": "jobs@acmelabs.com"' in html, "row menu has Ignore company / Ignore sender; sender shown")
 ok('value="subject"' not in html and "subject contains" not in html, "no subject-substring ignore box")
@@ -149,7 +149,7 @@ ok("row-others" not in html and "Stop ignoring" in html, "rules stay reachable w
 for r in et.ignore_rules():
     et.remove_ignore_rule(r["id"])
 html = client.get("/partials/tab/applied").text
-ok(set(keys()) == {"t-inc", "t-round", "t-unknown"} and "TheInterviews Inc." in html,
+ok(set(keys()) == {"t-inc", "t-round", "t-unknown"} and "TheWidgets Inc." in html,
    "with every rule gone the ignored invites come back (only Remove is permanent)")
 
 # ---- Remove the three noisy rows one by one, no rules: gone for good, tracked applications untouched
@@ -161,10 +161,10 @@ for k in ("t-unknown", "t-round", "t-inc"):
     ok(r.status_code == 200 and r.text.strip() == "", f"Remove {k} swaps its row out")
 html = client.get("/partials/tab/applied").text
 ok(keys() == [] and "row-others" not in html and "Spring Boot" not in html,
-   "Unknown company / TheInterviews / TheInterviews Inc. rows are gone")
-ok("TheInterviews" in html, "... while the tracked TheInterviews application row is still on the Applied tab")
-et._remember({"key": "t-round", "subject": f"Megersa, your first-round interview for {ROLE} at TheInterviews", "date": "Dec 4",
-              "sender": "TheInterviews <hello@theinterviews.ai>"}, [], "interview", False)
+   "Unknown company / TheWidgets / TheWidgets Inc. rows are gone")
+ok("TheWidgets" in html, "... while the tracked TheWidgets application row is still on the Applied tab")
+et._remember({"key": "t-round", "subject": f"Sam, your first-round interview for {ROLE} at TheWidgets", "date": "Dec 4",
+              "sender": "TheWidgets <hello@thewidgets.example>"}, [], "interview", False)
 ok(keys() == [], "a removed row stays gone after an email check re-records it")
 ok(client.post("/invites/review", data={"key": "m-linked", "decision": "removed"}).status_code == 404,
    "an email linked to a tracked application can't be removed")
@@ -172,7 +172,7 @@ with db.connect() as c:
     ok(c.execute("SELECT * FROM jobs ORDER BY id").fetchall() == jobs_before and dashboard.outcome_counts() == counts_before,
        "removing changed no job, outcome or Interview / Waiting / Rejected count")
     ok(c.execute("SELECT outcome FROM jobs WHERE id=1").fetchone()[0] == "interview",
-       "the tracked TheInterviews application still shows Interview")
+       "the tracked TheWidgets application still shows Interview")
 
 print("\nall invite-ignore tests passed" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)

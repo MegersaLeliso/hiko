@@ -18,8 +18,8 @@ def ok(cond, name):
     fails += not cond
 
 
-INVITE = "Acme Labs invited you to interview for Software Engineering Intern - Full-Stack (TypeScript + Java)"
-ROUND1 = "Sam, your first-round interview for Software Engineering Intern - Full-Stack at AcmeLabs"
+INVITE = "Acme Labs invited you to interview for Software Engineering Intern - Sample Team (Language + Language)"
+ROUND1 = "Sam, your first-round interview for Software Engineering Intern - Sample Team at AcmeLabs"
 
 # ---- invite detection from subject / preview only
 ok(et.looks_like_invite(INVITE, ""), "'X invited you to interview for …' is an invite")
@@ -62,9 +62,9 @@ ok(ids(et.match_jobs("Me Ta Travel", "Interview", "", [J(4, "Meta")])) == [], "s
 ok(ids(et.match_jobs("Pineapple Express", "Interview", "", [J(5, "Apple")])) == [], "no match inside a longer word")
 ok(ids(et.match_jobs("Minitab", "Important information about your Job Application With Minitab", "",
                      [J(6, "Minitab"), J(7, "Initech")])) == [6], "ordinary single-word match unchanged")
-ok(ids(et.match_jobs("TheInterviews Inc. <notify@theinterviews.ai>", "Interview invitation", "",
-                     [J(8, "The Interviews Inc.")])) == [8],
-   "TheInterviews sender matches the spaced company name")
+ok(ids(et.match_jobs("TheWidgets Inc. <notify@thewidgets.example>", "Interview invitation", "",
+                     [J(8, "The Widgets Inc.")])) == [8],
+   "TheWidgets sender matches the spaced company name")
 short_hits, short_role_known = et.match_jobs("Acme Recruiting", "Interview invitation", "Software Engineering Intern",
                                               [J(9, "Acme Labs")])
 ok(ids((short_hits, short_role_known)) == [9] and short_role_known,
@@ -77,9 +77,9 @@ ok(ids(et.match_jobs("Acme Recruiting", "Interview invitation", "",
 ok(ids(et.match_jobs("Acme Recruiting", "Interview invitation", "",
                      [J(10, "Acme"), J(11, "Acme Labs")])) == [],
    "short alias does not override an exact-name company when they overlap")
-queries = et.build_queries([J(12, "The Interviews Inc.")], 3)
-ok(any("from:theinterviews.ai" in q for q in queries), "non-standard interview provider domain is searched")
-ok(any('"theinterviews"' in q for q in queries), "all normalized company-name forms are searched")
+queries = et.build_queries([J(12, "The Widgets Inc.")], 3)
+ok(all(any(f"from:{d}" in q for q in queries) for d in et.ATS_DOMAINS), "every ATS / interview provider domain is searched")
+ok(any('"thewidgets"' in q for q in queries), "all normalized company-name forms are searched")
 ok(all("-in:spam" in q and "-in:trash" in q for q in queries), "Gmail search explicitly excludes spam and trash")
 
 # ---- full sync with stubbed Gmail: invite from an unknown company is opened, recorded and reported
@@ -91,7 +91,7 @@ with db.connect() as c:
               "(10, 'Initech', 'Backend Intern', 'APPLIED', 'https://example.com/s10', 'https://example.com/10', ?1, 'waiting', ?1, ?1)",
               ((datetime.now(timezone.utc) - timedelta(days=5)).isoformat(timespec="seconds"),))
     c.execute("INSERT INTO jobs (id, company, title, status, source_url, apply_url, applied_at, outcome, created_at, updated_at) VALUES "
-              "(11, 'The Interviews Inc.', 'Software Engineering Intern', 'APPLIED', 'https://example.com/s11', "
+              "(11, 'The Widgets Inc.', 'Software Engineering Intern', 'APPLIED', 'https://example.com/s11', "
               "'https://example.com/11', ?1, 'waiting', ?1, ?1)",
               ((datetime.now(timezone.utc) - timedelta(days=5)).isoformat(timespec="seconds"),))
     for job_id, title in ((12, "Backend Intern"), (13, "Data Analyst Intern")):
@@ -107,7 +107,7 @@ with db.connect() as c:
 MAIL = [
     {"key": "t-invite", "sender": "Acme Labs Inc. talent@example.com", "subject": INVITE, "snippet": "We'd love to meet", "date": mail_date},
     {"key": "t-round1", "sender": "AcmeLabs Caree. talent@example.com", "subject": ROUND1, "snippet": "Pick a time", "date": mail_date},
-    {"key": "t-theinterviews", "sender": "TheInterviews Inc. notify@theinterviews.ai",
+    {"key": "t-thewidgets", "sender": "TheWidgets Inc. notify@thewidgets.example",
      "subject": "Interview invitation — Software Engineering Intern", "snippet": "Please choose a time", "date": mail_date},
     {"key": "t-ambiguous", "sender": "Globex Careers talent@globex.example", "subject": "Interview invitation",
      "snippet": "Please choose a time", "date": mail_date},
@@ -117,7 +117,7 @@ MAIL = [
 ]
 BODIES = {"t-invite": "Hi Sam, Acme Labs invited you to interview. Please select a time for your interview.",
           "t-round1": "Your first-round interview is ready. Please schedule your interview here.",
-          "t-theinterviews": "Please select a time for your interview for the Software Engineering Intern role.",
+          "t-thewidgets": "Please select a time for your interview for the Software Engineering Intern role.",
           "t-ambiguous": "We'd like to schedule your interview. Please choose a time.",
           "t-reject": "Unfortunately we decided to move forward with other candidates for the Backend Intern role.",
           "t-news": "Top stories this week."}
@@ -147,12 +147,12 @@ st = asyncio.run(et.sync(Ctx(), days=3, log=lambda *_: None))
 with db.connect() as c:
     rows = {k: (ids, o) for k, ids, o in c.execute("SELECT msg_key, job_ids, outcome FROM email_outcomes")}
     initech = c.execute("SELECT outcome FROM jobs WHERE id=10").fetchone()[0]
-    theinterviews = c.execute("SELECT outcome FROM jobs WHERE id=11").fetchone()[0]
+    thewidgets = c.execute("SELECT outcome FROM jobs WHERE id=11").fetchone()[0]
     globex = [r[0] for r in c.execute("SELECT outcome FROM jobs WHERE id IN (12,13) ORDER BY id")]
 ok("t-invite" in opened_bodies and rows["t-invite"] == ("[]", "interview"), "unknown-company invite opened and recorded as interview")
 ok("t-round1" in opened_bodies and rows["t-round1"] == ("[]", "interview"), "invite skipped by an older sync is re-checked")
-ok("t-theinterviews" in opened_bodies and rows["t-theinterviews"] == ("[11]", "interview") and
-   theinterviews == "interview", "TheInterviews notification updates its linked application's interview outcome")
+ok("t-thewidgets" in opened_bodies and rows["t-thewidgets"] == ("[11]", "interview") and
+   thewidgets == "interview", "TheWidgets notification updates its linked application's interview outcome")
 ok("t-ambiguous" in opened_bodies and rows["t-ambiguous"] == ("[]", "interview") and
    globex == ["waiting", "waiting"], "company-only invite does not advance multiple possible roles")
 ok("t-news" not in opened_bodies and rows.get("t-news", ("", ""))[1] == "ignored", "unrelated mail still not opened")

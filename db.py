@@ -151,7 +151,7 @@ INVITE_IGNORE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS invite_ignores (      -- your "ignore invites like this" rules (unlinked invites only)
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL,                     -- sender | company
-    value      TEXT NOT NULL,                     -- lowercase; company rules without legal suffixes ('theinterviews')
+    value      TEXT NOT NULL,                     -- lowercase; company rules without legal suffixes ('thewidgets')
     created_at TEXT NOT NULL,
     UNIQUE (kind, value)
 );

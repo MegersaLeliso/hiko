@@ -197,7 +197,7 @@ async def _verify_upload(page: Page, el, ans: Answer) -> str:
 
 
 # An option's visible text. Web-component dropdowns (SmartRecruiters' spl-dropdown-item) render the label through a
-# <slot>, so the option's own innerText is "" while the page shows "Poughkeepsie, NY, US": read the slotted nodes too.
+# <slot>, so the option's own innerText is "" while the page shows "Example City, NY, US": read the slotted nodes too.
 OPTION_TEXTS_JS = r"""els => els.map(e => {
     let t = (e.innerText || '').trim();
     if (t) return t;

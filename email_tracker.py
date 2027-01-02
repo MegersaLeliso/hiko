@@ -236,13 +236,13 @@ def outcome_email_links(job_ids: list[int], account: str | None = None) -> dict[
 
 # --- ignore rules for unlinked invites: only ever hide items from the "not linked" list / digest -------------------
 def sender_address(sender: str) -> str:
-    """'TheInterviews <noreply@theinterviews.ai>' / 'TheInterviews noreply@theinterviews.ai' -> 'noreply@theinterviews.ai'."""
+    """'TheWidgets <noreply@thewidgets.example>' / 'TheWidgets noreply@thewidgets.example' -> 'noreply@thewidgets.example'."""
     m = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", sender or "")
     return m.group(0).lower() if m else ""
 
 
 def ignore_value(kind: str, value: str) -> str:
-    """Normalized rule value ('' = unusable). Company rules drop legal suffixes so 'TheInterviews Inc.' == 'TheInterviews'."""
+    """Normalized rule value ('' = unusable). Company rules drop legal suffixes so 'TheWidgets Inc.' == 'TheWidgets'."""
     v = re.sub(r"\s+", " ", value or "").strip().lower()
     if kind == "company":
         if v == "unknown company":

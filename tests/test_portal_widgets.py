@@ -99,7 +99,7 @@ customElements.define('spl-dropdown-item', class extends HTMLElement { construct
   this.attachShadow({mode: 'open'}).innerHTML = '<div role="option" class="c-spl-dropdown-item"><slot></slot></div>'; } });
 customElements.define('oc-resume', class extends HTMLElement { constructor() { super();
   this.attachShadow({mode: 'open'}).innerHTML = '<spl-typography-title>Resume</spl-typography-title>' +
-    '<div><label for="f">Choose a file or drop it here</label><input id="f" type="file"><span class="name">Megersa_Leliso_Resume.pdf</span></div>'; } });
+    '<div><label for="f">Choose a file or drop it here</label><input id="f" type="file"><span class="name">Sam_Example_Resume.pdf</span></div>'; } });
 </script>"""
 
 
@@ -108,21 +108,21 @@ async def browser_checks():
         b = await p.chromium.launch(headless=True)
         page = await b.new_page()
         await page.set_content(COMPONENTS + """
-          <spl-dropdown-item>Poughkeepsie, NY, US</spl-dropdown-item>
+          <spl-dropdown-item>Example City, NY, US</spl-dropdown-item>
           <spl-dropdown-item>Cannot find your city? Click here</spl-dropdown-item>
           <div role="option">Plain option</div>
           <div role="option" aria-label="Labelled only"></div>""")
         texts = [t.strip() for t in await page.locator("[role=option]").evaluate_all(core.OPTION_TEXTS_JS)]
-        ok(sorted(texts) == sorted(["Poughkeepsie, NY, US", "Cannot find your city? Click here", "Plain option", "Labelled only"]),
+        ok(sorted(texts) == sorted(["Example City, NY, US", "Cannot find your city? Click here", "Plain option", "Labelled only"]),
            f"option text read from <slot> / innerText / aria-label: {texts}")
-        ok(answers.pick_option(texts, [re.escape("Poughkeepsie")]) == "Poughkeepsie, NY, US", "City suggestion now matches the profile city")
+        ok(answers.pick_option(texts, [re.escape("Example City")]) == "Example City, NY, US", "City suggestion now matches the profile city")
 
         await page.set_content(COMPONENTS + "<h2>Your Profiles</h2><section><oc-resume></oc-resume></section>")
         fields = await core.scan(page)
         f = next((x for x in fields if x["kind"] == "file"), None)
         ok(f is not None and f["section"] == "Resume", f"file input in shadow DOM gets the “Resume” section ({f and f['section']!r})")
         ok(f is not None and resolve(f["label"], section=f["section"]).action == "upload", "…and is answered with the résumé")
-        seen = await page.evaluate(core.UPLOAD_SEEN_JS, [None, "Megersa_Leliso_Resume.pdf", "Megersa_Leliso_Resume"])
+        seen = await page.evaluate(core.UPLOAD_SEEN_JS, [None, "Sam_Example_Resume.pdf", "Sam_Example_Resume"])
         ok(seen.startswith("page shows"), f"uploaded file name found inside shadow DOM ({seen!r})")
         seen = await page.evaluate(core.UPLOAD_SEEN_JS, [None, "Other_File.pdf", "Other_File"])
         ok(not seen.startswith("page shows"), "a different file name is still not confirmed")
